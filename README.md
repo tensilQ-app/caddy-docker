@@ -60,12 +60,12 @@ Standard GitHub-hosted runners are free for public repositories and use the plan
 
 ## Run with Docker Compose
 
-Create `compose.yaml` in your project directory. Replace `owner` in the `image` reference with the GHCR package owner.
+Create `compose.yaml` in your project directory.
 
 ```yaml
 services:
   caddy:
-    image: ghcr.io/owner/caddy-custom:2
+    image: ghcr.io/tensilq-app/caddy-custom:2
     restart: unless-stopped
     ports:
       - "80:80/tcp"
