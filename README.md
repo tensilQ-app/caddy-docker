@@ -1,4 +1,4 @@
-# Caddy Custom
+# caddy-docker
 
 Build and publish a multi-platform Caddy image with your own Go modules. The workflow uses the official Caddy Alpine images and publishes one image index to GitHub Container Registry (GHCR). AMD64 and ARM64 are enabled by default.
 
