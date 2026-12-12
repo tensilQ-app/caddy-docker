@@ -205,7 +205,7 @@ Use `oras login ghcr.io` first for a private package. The bundle contains:
 | File | Contents |
 | --- | --- |
 | `notices.tar.gz` | Upstream license, copyright, patent, and notice files and the exact linked Go and installed Alpine inventories |
-| `sources.tar` | Checksum-verified Go module archives and toolchain sources, Alpine build recipes, patches and distfiles, and the generated Caddy build inputs and repository snapshot |
+| `sources.tar` | Checksum-verified Go module archives and toolchain sources, Alpine build recipes, patches and distfiles, and the generated Caddy build inputs and build recipe snapshot |
 
 The workflow verifies the source artifact before uploading and promoting a new image. It preserves source tags during scheduled cleanup. Review the license effects of any new plugins before public distribution, and account for any older images that were published without a source artifact before changing package visibility.
 

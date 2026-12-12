@@ -18,10 +18,17 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     test "$(awk 'NR == 1 {print $2}' /out/binary-modules.txt)" = "$(cat /verify/go-version.txt)" && \
     awk 'NR == FNR {pins[$2]=$3; next} $1 == "dep" && ($2 in pins) && $3 == pins[$2] {delete pins[$2]} END { for (p in pins) { print "Missing binary dependency:", p, pins[p] > "/dev/stderr"; failed=1 } exit failed }' /verify/pins.tsv /out/binary-modules.txt
 
+FROM ${RUNTIME_IMAGE} AS stock
+
 FROM scratch AS binary-inventory
 COPY --from=builder /out/binary-modules.txt /binary-modules.txt
+COPY --from=stock /usr/bin/caddy /stock-caddy
+COPY --from=stock /lib/apk/db/installed /apk-installed
+COPY --from=stock /etc/alpine-release /alpine-release
+COPY --from=stock /etc/caddy/Caddyfile /stock-Caddyfile
+COPY --from=stock /usr/share/caddy/index.html /stock-index.html
 
-FROM ${RUNTIME_IMAGE}
+FROM stock
 ARG VERSION
 ARG CREATED
 ARG SOURCE_URL

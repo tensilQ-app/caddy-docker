@@ -249,18 +249,6 @@ def builder_go(builder, work, *args):
                builder, *args)
 
 
-def copy_image(image, platform, output, files, pull=False):
-    output.mkdir(parents=True, exist_ok=True)
-    if pull:
-        run("docker", "pull", "--platform", platform, image)
-    container = run("docker", "create", "--platform", platform, image)
-    try:
-        for remote, name in files.items():
-            run("docker", "cp", "-L", f"{container}:{remote}", str(output / name))
-    finally:
-        run("docker", "rm", container)
-
-
 def collect_go(downloads, wanted, audit, sources, notices):
     remaining = dict(wanted)
     for module in downloads:
@@ -317,27 +305,20 @@ def create_bundle(work, builder, runtime, platforms):
     evidence = notices / "inventory"
     for platform in platforms:
         tag = platform.removeprefix("linux/").replace("/", "-")
-        output = audit / tag
-        copy_image(runtime, platform, output, {"/usr/bin/caddy": "stock-caddy",
-                   "/lib/apk/db/installed": "apk-installed", "/etc/alpine-release": "alpine-release",
-                   "/etc/caddy/Caddyfile": "stock-Caddyfile",
-                   "/usr/share/caddy/index.html": "stock-index.html"}, pull=True)
         inventory = work / "binary-inventory"
         if len(platforms) > 1 or not (inventory / "binary-modules.txt").is_file():
             inventory /= platform.replace("/", "_")
-        shutil.copyfile(inventory / "binary-modules.txt", output / "custom-build-info")
-        release = re.match(r"\d+\.\d+", (output / "alpine-release").read_text())
+        release = re.match(r"\d+\.\d+", (inventory / "alpine-release").read_text())
         if not release:
             raise ValueError(f"Unrecognized Alpine release for {platform}")
-        records = read_apks(output / "apk-installed")
+        records = read_apks(inventory / "apk-installed")
         by_platform[platform] = records
         for record in records:
             key = record["origin"], record["commit"]
             branches.setdefault(key, set()).add(f"v{release[0]}")
-        stock = builder_go(builder, work, "version", "-m", f"/work/audit/{tag}/stock-caddy")
-        write(output / "stock-build-info", (stock + "\n").encode())
-        for name in ("stock-build-info", "custom-build-info"):
-            contents = (output / name).read_bytes()
+        stock = builder_go(builder, work, "version", "-m", f"/work/{inventory.relative_to(work)}/stock-caddy")
+        custom = (inventory / "binary-modules.txt").read_bytes()
+        for name, contents in (("stock-build-info", (stock + "\n").encode()), ("custom-build-info", custom)):
             version, modules = read_build_info(contents.decode())
             go_versions.add(version)
             for module, checksum in modules.items():
@@ -345,7 +326,7 @@ def create_bundle(work, builder, runtime, platforms):
                     raise ValueError(f"Conflicting binary source checksums for {module}")
             write(evidence / tag / name, contents)
         for name in ("stock-Caddyfile", "stock-index.html"):
-            write(sources / "base-runtime" / tag / name, (output / name).read_bytes())
+            write(sources / "base-runtime" / tag / name, (inventory / name).read_bytes())
     write(evidence / "alpines.json", (json.dumps(by_platform, indent=2) + "\n").encode())
     write(evidence / "build.json", (json.dumps({"builder": builder, "runtime": runtime,
           "platforms": platforms, "revision": run("git", "rev-parse", "HEAD"),
@@ -361,8 +342,14 @@ def create_bundle(work, builder, runtime, platforms):
     spdx_notices(by_platform, notices / "alpine-license-texts")
     write(notices / "Caddy-Docker-LICENSE", Path("LICENSE").read_bytes())
     (sources / "caddy-build").mkdir()
+    selected = [name for name in run("git", "ls-files").splitlines()
+                if name in {".dockerignore", "Dockerfile", "LICENSE", "build.toml", "platforms.txt",
+                            ".github/workflows/build.yml", "scripts/build.py", "scripts/config.py",
+                            "scripts/license_bundle.py", "scripts/registry.py", "scripts/resolve.sh"}
+                or re.fullmatch(r"modules(?:-[0-9]+)?\.txt|tests/Caddyfile(?:-[0-9]+)?", name)]
     subprocess.run(["git", "archive", "--format=tar.gz", "-o",
-                    str((sources / "caddy-build" / "repository.tar.gz").resolve()), "HEAD"], check=True)
+                    str((sources / "caddy-build" / "repository.tar.gz").resolve()), "HEAD",
+                    "--", *selected], check=True)
     for name in ("go.mod", "go.sum", "main.go"):
         write(sources / "caddy-build" / name, (work / "source" / name).read_bytes())
     with tarfile.open(audit / SOURCE_FILES[0], "w:gz") as archive:
