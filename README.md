@@ -196,6 +196,8 @@ Set `license_mode` in [`build.toml`](build.toml).
 
 Use `report` only when the applicable terms permit your own use. One example is a module whose terms permit personal or internal use but prohibit public redistribution in third-party builds. Use a private environment whose access controls meet those terms. Repository readers can download private Actions artifacts. If the terms also restrict sharing with those readers or uploading to a hosted service, build locally instead. Keep report images and artifacts private. The mode grants no rights under upstream licenses. Any fork maintainer who separately distributes a build is responsible for permission and compliance for that build. Upstream publishes only in `strict` mode.
 
+To use a public project as the starting point for private builds, [duplicate it into a separate private repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/duplicating-a-repository). Set `license_mode = "report"` before enabling Actions there. A public fork can run the build and tests. A downloadable Actions artifact requires a private repository.
+
 For a one-off private build, open **Actions → Build Caddy → Run workflow** and check **report_only**. In a private repository, open the completed run's **Summary → Artifacts**, download `caddy-2-private-<attempt>`, and extract the ZIP. With Skopeo installed on the target host, import its native platform from the OCI archive into Docker:
 
 ```sh
