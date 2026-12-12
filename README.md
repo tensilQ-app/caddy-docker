@@ -8,7 +8,7 @@ Build and publish a multi-platform Caddy image with your own Go modules. The wor
 2. In your fork, open **Actions** and enable workflows if GitHub prompts you. In **Settings → Actions → General**, check that the repository policy allows the pinned GitHub and Docker actions. GitHub uses the built-in `GITHUB_TOKEN` for publishing.
 3. Open [`modules.txt`](modules.txt) in your fork, select **Edit this file**, and commit your module changes. The build starts when the change reaches your fork's default branch. To run the first build without editing files, select **Actions → Build Caddy → Run workflow**.
 4. Open the run's **Summary** and check the published tag and digest. The target is `ghcr.io/<fork-owner>/caddy-custom`, with the owner in lowercase. Every repository under the same owner that uses this workflow targets that same package name. If it already belongs to another repository, review **Package settings → Manage Actions access** before publishing.
-5. GHCR initially creates the package as private. To allow anonymous pulls, change the package visibility to **Public** in **Package settings**, then verify a pull without signing in. If you keep it private, configure Docker with a GHCR credential that has `read:packages`.
+5. GHCR initially creates the package as private. Before enabling anonymous pulls, review the [distribution policy](#build-and-distribution-modes) and the contents of the package, including any older tags. To allow anonymous pulls, change the package visibility to **Public** in **Package settings**, then verify a pull without signing in. If you keep it private, configure Docker with a GHCR credential that has `read:packages`.
 6. Run **Actions → Clean GHCR history → Run workflow** with `apply` unchecked to review the dry-run.
 
 GitHub disables scheduled workflows by default in forks. Enable the build and cleanup workflows in your fork if you want them to run on schedule. Use the fork's **Sync fork** control to review upstream changes and keep your own module edits.
@@ -34,13 +34,13 @@ The current official Caddy Alpine images provide `linux/amd64`, `linux/arm64`, `
 
 ## Build and dependency updates
 
-The build runs on pushes to the default branch that change build inputs, daily at 19:18 UTC, and on manual request. To publish a fresh build with the same fingerprint, check **force** when starting a manual run.
+The build runs on pushes to the default branch that change build inputs and on manual request. In strict mode it also checks daily at 19:18 UTC. To publish a fresh build with the same fingerprint, check **force** when starting a manual run.
 
 - The builder and runtime each use a digest of the official Alpine image. The workflow checks that both correspond to the same Caddy version.
 - The official builder supplies Go and xcaddy. `GOTOOLCHAIN=local` keeps the bundled Go toolchain in use.
 - `dependency_update` in [`build.toml`](build.toml) accepts `none`, `patch`, or `minor`. The default is `patch`. Go's minimal version selection can raise transitive versions as required by other upgrades. The workflow checks the exact versions of Caddy and the selected plugins before publishing.
 - The fingerprint includes both base digests, Go and xcaddy versions, the resolved Go graph, selected modules, platforms, and build recipe. An unchanged fingerprint skips compilation and publication. Retention settings and the default major selection are outside the fingerprint. Changing the default major can point `latest` at an existing build.
-- Buildx cross-compiles using the AMD64 builder. The workflow validates the resulting binaries, registered modules, test Caddyfile, and HTTP response for every selected platform. It uses QEMU for non-native tests on the AMD64 runner. It uploads the tested OCI index without changing its digest.
+- Buildx cross-compiles using the AMD64 builder. The workflow validates the resulting binaries, registered modules, test Caddyfile, and HTTP response for every selected platform. It uses QEMU for non-native tests on the AMD64 runner. Strict mode uploads the tested OCI index without changing its digest.
 - The workflow publishes the immutable build tag first and then updates the release tags. A registry error can interrupt updates to the release tags. A later run checks the tags again.
 
 `caddy_major_versions` controls the build matrix. `caddy_default_major` selects which major version receives `latest`. The current build recipe supports Caddy 2. Before adding a future major version, verify the official image, xcaddy, import path and smoke test interface. If a future major needs a different plugin set, an optional `modules-<major>.txt` replaces the shared list for that major. A major can also use its own `tests/Caddyfile-<major>`.
@@ -184,6 +184,29 @@ The cleanup checks the Packages and Registry APIs and follows OCI references so 
 | GHCR returns 403 or 404 | Check the package namespace, package visibility, and the fork's Actions access to any existing package. |
 | No new build was published | Check the fingerprint in the run summary. Use a manual forced build when a new digest is required with the same inputs. |
 | Cleanup reports a tag mismatch | Wait for the registry and Packages API to synchronize, then generate a fresh dry-run. |
+
+## Build and distribution modes
+
+Set `license_mode` in [`build.toml`](build.toml).
+
+| Mode | Behavior |
+| --- | --- |
+| `strict` (default) | Builds and tests all enabled platforms. Publication requires verified corresponding sources, license files and notices, and a match against the reviewed material in [`license-policy.json`](license-policy.json). A failed check leaves the existing release tags in place. |
+| `report` | Builds and tests all enabled platforms and records the exact Go and Alpine inventory. It skips the redistribution review and never uploads to GHCR or updates release tags. On private repositories, the tested OCI archive and inventory are available as a GitHub Actions artifact for one day. Public and internal repositories skip the artifact upload. |
+
+Use `report` only when the applicable terms permit your own use. One example is a module whose terms permit personal or internal use but prohibit public redistribution in third-party builds. Use a private environment whose access controls meet those terms. Repository readers can download private Actions artifacts. If the terms also restrict sharing with those readers or uploading to a hosted service, build locally instead. Keep report images and artifacts private. The mode grants no rights under upstream licenses. Any fork maintainer who separately distributes a build is responsible for permission and compliance for that build. Upstream publishes only in `strict` mode.
+
+For a one-off private build, open **Actions → Build Caddy → Run workflow** and check **report_only**. In a private repository, open the completed run's **Summary → Artifacts**, download `caddy-2-private-<attempt>`, and extract the ZIP. With Skopeo installed on the target host, import its native platform from the OCI archive into Docker:
+
+```sh
+skopeo copy oci-archive:image.tar docker-daemon:caddy-local:report
+```
+
+Use `caddy-local:report` as the image reference. Standard GitHub Actions minutes and private artifact storage quotas apply. If you later make a private repository public, first delete any private-use artifacts that remain available.
+
+The strict check compares SHA-256 fingerprints of collected license and notice text for each Go module, Go toolchain, and Alpine source package, including Alpine's license declarations. Known text can pass across version updates. New components, changed material, or missing required evidence need review, even if the filename is still `LICENSE`. The check uses Python and upstream sources and requires no AI service, paid scanner, or OpenAI credentials. It does not interpret license terms or detect every restriction in upstream documentation, source headers, or separate agreements.
+
+If a run requests review, examine the exact upstream versions in the error and verify both the right to redistribute those components and the obligations for the image as a whole. Once the bundle satisfies those obligations, add only the reviewed SHA-256 fingerprints to the matching entries in `license-policy.json` and document what you reviewed in the commit. If redistribution is prohibited or unclear, leave the fingerprints unapproved and exclude the component from public builds. Keep `strict` enabled on the branch that publishes your image.
 
 ## License
 

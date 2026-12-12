@@ -2,6 +2,7 @@ caddy_major_versions = [2]
 caddy_default_major = 2
 caddy_image = "docker.io/library/caddy"
 dependency_update = "patch"
+license_mode = "strict"
 
 cleanup_enabled = true
 retention_days = 30

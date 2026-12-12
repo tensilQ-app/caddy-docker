@@ -15,6 +15,8 @@ def config():
         raise ValueError("caddy_major_versions must contain major numbers >= 2")
     if len(set(majors)) != len(majors) or type(default) is not int or default not in majors:
         raise ValueError("major versions must be unique and include caddy_default_major")
+    if settings["license_mode"] not in {"strict", "report"}:
+        raise ValueError("license_mode must be strict or report")
     if settings["dependency_update"] not in {"none", "patch", "minor"}:
         raise ValueError("dependency_update must be none, patch or minor")
     if not re.fullmatch(r"[a-z0-9][a-z0-9./_-]+", settings["caddy_image"]):
@@ -25,6 +27,10 @@ def config():
     if type(settings["cleanup_enabled"]) is not bool:
         raise ValueError("cleanup_enabled must be a boolean")
     return settings
+
+
+def license_mode(settings):
+    return "report" if os.environ.get("REPORT_ONLY") == "true" else settings["license_mode"]
 
 
 def platforms(source=Path("platforms.txt")):
@@ -74,7 +80,9 @@ def plugins(major):
 if __name__ == "__main__":
     if sys.argv[1] == "matrix":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            print("majors=" + json.dumps(config()["caddy_major_versions"]), file=output)
+            settings = config()
+            print("majors=" + json.dumps(settings["caddy_major_versions"]), file=output)
+            print("license_mode=" + license_mode(settings), file=output)
     elif sys.argv[1] == "plugins":
         for plugin in plugins(int(sys.argv[2])):
             print(plugin)

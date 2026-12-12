@@ -21,7 +21,7 @@ SOURCE_ARTIFACT = "io.github.caddy-custom.source-artifact"
 SOURCE_TYPE = "application/vnd.caddy-custom.sources.v1"
 SOURCE_FILES = ("notices.tar.gz", "sources.tar")
 IPSTORE = "github.com/hslatman/ipstore@v0.5.0"
-NOTICE = re.compile(r"^(?:licen[sc]e|copying|copyright|notice|patents)(?:[._-].*)?$", re.I)
+NOTICE = re.compile(r"^(?:licen[sc]e|copying|copyright|notice|patents|unlicense|eula|terms|redistribution)(?:[._-].*)?$", re.I)
 SHA512 = re.compile(r"([0-9a-f]{128})\s+(\S+)")
 APORT = re.compile(r"[a-zA-Z0-9_.+-]+")
 VERSION = re.compile(r"[a-zA-Z0-9_.+-]+")
@@ -296,11 +296,9 @@ def collect_toolchains(versions, sources, notices):
                 write(notices / version / filename, source.extractfile(f"go/{filename}").read())
 
 
-def create_bundle(work, builder, runtime, platforms):
-    audit = work / "audit"
+def collect_inventory(work, builder, runtime, platforms, audit):
     sources = audit / "sources"
     notices = audit / "notices"
-    audit.mkdir()
     by_platform, wanted, branches, go_versions = {}, {}, {}, set()
     evidence = notices / "inventory"
     for platform in platforms:
@@ -331,6 +329,51 @@ def create_bundle(work, builder, runtime, platforms):
     write(evidence / "build.json", (json.dumps({"builder": builder, "runtime": runtime,
           "platforms": platforms, "revision": run("git", "rev-parse", "HEAD"),
           "go_modules": wanted}, indent=2) + "\n").encode())
+    return by_platform, wanted, branches, go_versions
+
+
+def license_evidence(audit):
+    notices = audit / "notices"
+    inventory = notices / "inventory"
+    rows = []
+
+    def record(component, version, directory, declarations=()):
+        files = sorted({file_hash(path) for path in directory.rglob("*")
+                        if path.is_file() and path.name != "APKBUILD"})
+        material = json.dumps([files, sorted(declarations)], separators=(",", ":")).encode()
+        rows.append((component, version, hashlib.sha256(material).hexdigest()))
+
+    for key in sorted(json.loads((inventory / "build.json").read_text())["go_modules"]):
+        module, version = key.rsplit("@", 1)
+        record(f"go:{module}", version, notices / "go-modules" / key)
+    origins = {}
+    for packages in json.loads((inventory / "alpines.json").read_text()).values():
+        for package in packages:
+            origins.setdefault((package["origin"], package["commit"]), set()).add(
+                (package["name"], package["license"]))
+    for (origin, commit), declarations in sorted(origins.items()):
+        record(f"alpine:{origin}", commit, notices / "alpine" / origin / commit, declarations)
+    for directory in sorted((notices / "go-toolchains").iterdir()):
+        record("go-toolchain", directory.name, directory)
+    return rows
+
+
+def enforce_license_policy(audit, policy=Path("license-policy.json")):
+    approved = json.loads(policy.read_text())
+    pending = [(component, version, fingerprint) for component, version, fingerprint in license_evidence(audit)
+               if fingerprint not in approved.get(component, [])]
+    if pending:
+        details = "\n".join(f"  {component}@{version}  {fingerprint}"
+                            for component, version, fingerprint in pending)
+        raise ValueError("Unreviewed license material. Review the exact upstream terms and source "
+                         "obligations before updating license-policy.json:\n" + details)
+
+
+def create_bundle(work, builder, runtime, platforms):
+    audit = work / "audit"
+    sources = audit / "sources"
+    notices = audit / "notices"
+    by_platform, wanted, branches, go_versions = collect_inventory(work, builder, runtime, platforms, audit)
     with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
         alpine = [pool.submit(alpine_sources, origin, commit, branches[key], sources / "alpine",
                               notices / "alpine") for key in sorted(branches) for origin, commit in [key]]
@@ -339,11 +382,12 @@ def create_bundle(work, builder, runtime, platforms):
         collect_toolchains(go_versions, sources / "go-toolchains", notices / "go-toolchains")
         for job in alpine:
             job.result()
+    enforce_license_policy(audit)
     spdx_notices(by_platform, notices / "alpine-license-texts")
     write(notices / "Caddy-Docker-LICENSE", Path("LICENSE").read_bytes())
     (sources / "caddy-build").mkdir()
     selected = [name for name in run("git", "ls-files").splitlines()
-                if name in {".dockerignore", "Dockerfile", "LICENSE", "build.toml", "platforms.txt",
+                if name in {".dockerignore", "Dockerfile", "LICENSE", "build.toml", "platforms.txt", "license-policy.json",
                             ".github/workflows/build.yml", "scripts/build.py", "scripts/config.py",
                             "scripts/license_bundle.py", "scripts/registry.py", "scripts/resolve.sh"}
                 or re.fullmatch(r"modules(?:-[0-9]+)?\.txt|tests/Caddyfile(?:-[0-9]+)?", name)]
