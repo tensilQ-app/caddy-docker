@@ -1,0 +1,7 @@
+**
+!Dockerfile
+!.build/
+!.build/source/
+!.build/source/**
+!.build/info/
+!.build/info/**

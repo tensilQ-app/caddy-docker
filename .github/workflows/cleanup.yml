@@ -1,0 +1,37 @@
+name: Clean GHCR history
+on:
+  schedule:
+    - cron: '49 19 * * 0'
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Delete versions from an explicitly reviewed dry-run
+        type: boolean
+        default: false
+      plan_sha256:
+        description: Plan SHA-256 from the dry-run summary
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: caddy-ghcr
+  queue: max
+
+jobs:
+  cleanup:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Inspect OCI references and apply retention
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APPLY: ${{ (github.event_name == 'schedule' && vars.CLEANUP_APPLY == 'true') || (github.event_name == 'workflow_dispatch' && inputs.apply) }}
+          PLAN_SHA256: ${{ inputs.plan_sha256 }}
+        run: python3 scripts/cleanup.py

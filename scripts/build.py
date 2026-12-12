@@ -1,0 +1,251 @@
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from config import config, override, platforms, plugins
+from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
+
+
+WORK = Path(".build")
+
+
+def command(*args, capture=False, **kwargs):
+    print("+", *args, flush=True)
+    try:
+        return subprocess.run(args, check=True, text=True, capture_output=capture, **kwargs).stdout
+    except subprocess.CalledProcessError as error:
+        if capture:
+            print(error.stdout or "", end="", file=sys.stderr)
+            print(error.stderr or "", end="", file=sys.stderr)
+        raise
+
+
+def summary(message):
+    print(message, flush=True)
+    with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
+        print(message, file=output)
+
+
+def pinned(repository, tag):
+    result = command("docker", "buildx", "imagetools", "inspect", f"{repository}:{tag}", capture=True)
+    match = re.search(r"^Digest:\s*(sha256:[a-f0-9]{64})\s*$", result, re.MULTILINE)
+    if not match:
+        raise ValueError(f"No manifest digest for {repository}:{tag}: {result}")
+    return f"{repository}@{match[1]}"
+
+
+def fingerprint(builder, runtime, major, platforms, policy, caddyfile):
+    parameters = {"builder": builder, "runtime": runtime, "major": major,
+                  "platforms": platforms, "policy": policy}
+    files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), caddyfile]
+    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py")]
+    files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
+    files += sorted((WORK / "source").glob("*.go"))
+    state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
+    state["parameters"] = parameters
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def load_layout(archive):
+    layout = WORK / "oci"
+    with tarfile.open(archive) as source:
+        source.extractall(layout, filter="data")
+    root, = json.loads((layout / "index.json").read_text())["manifests"]
+    root_path = layout / "blobs" / root["digest"].replace(":", "/")
+    data = root_path.read_bytes()
+    if digest(data) != root["digest"]:
+        raise ValueError("Invalid manifest digest in exported OCI index")
+    index = json.loads(data)
+    if index.get("mediaType") not in INDEX_TYPES:
+        raise ValueError("Buildx did not export a multi-platform index")
+    return layout, root["digest"], index
+
+
+def platform_name(fields):
+    system, arch = fields.get("os", "unknown"), fields.get("architecture", "unknown")
+    variant = fields.get("variant", "")
+    if arch == "arm":
+        variant = variant or "v7"
+    elif (arch, variant) in {("arm64", "v8"), ("arm64", "v8.0"), ("amd64", "v1")}:
+        variant = ""
+    return f"{system}/{arch}" + (f"/{variant}" if variant else "")
+
+
+def platform_descriptor(index, platform, reference):
+    matches = [item for item in index.get("manifests", [])
+               if platform_name(item.get("platform") or {}) == platform]
+    if len(matches) != 1:
+        raise ValueError(f"{reference}: expected one manifest for {platform}, found {len(matches)}")
+    return matches[0]
+
+
+def smoke(layout, index, platform, version, caddyfile):
+    system, arch, *variant = platform.split("/")
+    tag = platform.removeprefix("linux/").replace("/", "-")
+    image = f"caddy-smoke:{tag}"
+    descriptor = platform_descriptor(index, platform, "built OCI index")
+    single = WORK / f"oci-{tag}"
+    single.mkdir()
+    (single / "blobs").symlink_to((layout / "blobs").resolve(), target_is_directory=True)
+    shutil.copyfile(layout / "oci-layout", single / "oci-layout")
+    (single / "index.json").write_text(json.dumps({"schemaVersion": 2, "manifests": [descriptor]}))
+    override_variant = ["--override-variant", variant[0]] if variant else []
+    command("skopeo", "--override-os", system, "--override-arch", arch, *override_variant, "copy",
+            f"oci:{single.resolve()}", f"docker-daemon:{image}")
+    run = ("docker", "run", "--rm", "--platform", platform)
+    installed = command(*run, "--entrypoint", "sh", image, "-ec",
+                        'printf "%s\\n" "$CADDY_VERSION"; caddy version', capture=True).splitlines()
+    if installed[0] != version or installed[1].split()[0] != version:
+        raise ValueError(f"{platform}: unexpected Caddy version: {installed}")
+    actual = json.loads(command(*run, image, "caddy", "list-modules", "--json", "--skip-standard",
+                                capture=True))
+    recognized = {(item.get("package_url"), item.get("version")) for item in actual}
+    for line in (WORK / "info/pins.tsv").read_text().splitlines():
+        package, module, required = line.split("\t")
+        if package != "-" and (module, required) not in recognized:
+            raise ValueError(f"{platform}: Caddy did not register a module from {package} ({module}@{required})")
+    config_mount = ("-v", f"{caddyfile.resolve()}:/etc/caddy/Caddyfile:ro")
+    command(*run, *config_mount, image, "caddy", "validate", "--config", "/etc/caddy/Caddyfile",
+            "--adapter", "caddyfile")
+    container = command(*run, "-d", "-p", "127.0.0.1::8080", *config_mount, image, capture=True).strip()
+    try:
+        address = command("docker", "port", container, "8080/tcp", capture=True).strip()
+        for _ in range(20):
+            response = subprocess.run(["curl", "-fsS", "--max-time", "2", f"http://{address}/healthz"],
+                                      capture_output=True, text=True)
+            if response.returncode == 0 and response.stdout == "caddy-custom-ok":
+                return
+            time.sleep(1)
+        command("docker", "logs", container)
+        raise ValueError(f"{platform}: smoke endpoint did not return caddy-custom-ok")
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], check=False)
+
+
+def verify_branch():
+    remote = command("git", "ls-remote", "origin", os.environ["DEFAULT_REF"], capture=True)
+    if not remote or remote.split()[0] != os.environ["REVISION"]:
+        raise ValueError("The default branch advanced during this run. Run the current revision.")
+
+
+def promote(registry, reference, release_digest, tags):
+    pending = []
+    for tag in tags:
+        current = registry.manifest(tag, missing_ok=True)
+        if not current or current[0] != release_digest:
+            pending += ["-t", f"{registry.image}:{tag}"]
+    if pending:
+        verify_branch()
+        command("docker", "buildx", "imagetools", "create", *pending,
+                f"{registry.image}@{release_digest}")
+        for tag in tags:
+            if registry.manifest(tag)[0] != release_digest:
+                raise ValueError(f"Promotion of {tag} did not preserve the image digest: {reference}")
+    return bool(pending)
+
+
+def release_tags(version, major, default):
+    exact = version.removeprefix("v")
+    tags = [exact, exact.rsplit(".", 1)[0], str(major)]
+    if major == default:
+        tags.append("latest")
+    return tags
+
+
+def main(mode, major):
+    settings = config()
+    selected_platforms = platforms()
+    if major not in settings["caddy_major_versions"]:
+        raise ValueError(f"Major {major} is not enabled")
+    if mode == "prepare":
+        WORK.mkdir()
+        base = settings["caddy_image"]
+        builder = pinned(base, f"{major}-builder-alpine")
+        runtime = pinned(base, f"{major}-alpine")
+        runtime_index = json.loads(command("docker", "buildx", "imagetools", "inspect", "--raw",
+                                           runtime, capture=True))
+        for platform in sorted(set(selected_platforms) | {"linux/amd64"}):
+            platform_descriptor(runtime_index, platform, runtime)
+        version = command("docker", "run", "--rm", "--platform", "linux/amd64", "--entrypoint",
+                          "caddy", runtime, "version", capture=True).split()[0]
+        if not re.fullmatch(rf"v{major}\.\d+\.\d+", version):
+            raise ValueError(f"Unexpected official stable Caddy version: {version}")
+        if major != 2:
+            raise ValueError(f"Caddy {major}: verify its official recipe and adapt scripts/resolve.sh and the smoke interface")
+        (WORK / "plugins.txt").write_text("".join(f"{spec}\n" for spec in plugins(major)))
+        command("docker", "run", "--rm", "--platform", "linux/amd64",
+                "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
+                "-v", f"{WORK.resolve()}:/work", "-v", f"{Path('scripts/resolve.sh').resolve()}:/resolve.sh:ro",
+                "--entrypoint", "sh", builder, "/resolve.sh", version, settings["dependency_update"],
+                ",".join(selected_platforms))
+        caddyfile = override("tests/Caddyfile", major, "")
+        signature = fingerprint(builder, runtime, major, selected_platforms, settings["dependency_update"], caddyfile)
+        state = {"builder": builder, "runtime": runtime, "version": version, "fingerprint": signature}
+        (WORK / "state.json").write_text(json.dumps(state))
+        registry = Registry(write=True)
+        previous = registry.manifest(str(major), missing_ok=True)
+        unchanged = previous and previous[1].get("annotations", {}).get(FINGERPRINT) == signature
+        build = not unchanged or os.environ.get("FORCE") == "true"
+        with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+            print(f"build={str(build).lower()}", file=out)
+            emulated = sorted({p.split("/")[1] for p in selected_platforms} - {"amd64"})
+            print(f"qemu_platforms={','.join(emulated)}", file=out)
+        summary(f"### Caddy {version}\n\nFingerprint `{signature}`. "
+                + (f"Building and testing {', '.join(selected_platforms)}." if build
+                   else "Matches the published build."))
+        if not build:
+            tags = release_tags(version, major, settings["caddy_default_major"])
+            if promote(registry, version, previous[0], tags):
+                summary(f"Reconciled release aliases for {version}.")
+        return
+
+    state = json.loads((WORK / "state.json").read_text())
+    version = state["version"]
+    semver = version.removeprefix("v")
+    build_id = f"{os.environ['GITHUB_RUN_ID']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
+    immutable = f"{semver}-build.{build_id}"
+    registry = Registry(write=True)
+    archive = WORK / "image.tar"
+    metadata = {
+        "BUILDER_IMAGE": state["builder"], "RUNTIME_IMAGE": state["runtime"],
+        "VERSION": version, "FINGERPRINT": state["fingerprint"], "BUILD_ID": build_id,
+        "SOURCE_URL": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}",
+        "REVISION": os.environ["REVISION"],
+        "CREATED": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+    }
+    build_args = [arg for name, value in metadata.items() for arg in ("--build-arg", f"{name}={value}")]
+    command("docker", "buildx", "build", "--platform", ",".join(selected_platforms),
+            "--output", f"type=oci,dest={archive}", "--provenance=mode=min",
+            "--annotation", f"index:{FINGERPRINT}={state['fingerprint']}",
+            "--annotation", f"index:org.opencontainers.image.source={metadata['SOURCE_URL']}",
+            *build_args, ".")
+    layout, release_digest, index = load_layout(archive)
+    if index.get("annotations", {}).get(FINGERPRINT) != state["fingerprint"]:
+        raise ValueError("Exported OCI index is missing its fingerprint")
+    for platform in selected_platforms:
+        smoke(layout, index, platform, version, override("tests/Caddyfile", major, ""))
+        summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
+
+    verify_branch()
+    if registry.manifest(immutable, missing_ok=True):
+        raise ValueError(f"Immutable tag already exists: {immutable}")
+    command("skopeo", "copy", "--all", "--preserve-digests", f"oci:{layout.resolve()}",
+            f"docker://{registry.image}:{immutable}")
+    if registry.manifest(immutable)[0] != release_digest:
+        raise ValueError(f"Published digest does not match the tested OCI archive: {immutable}")
+    tags = release_tags(version, major, settings["caddy_default_major"])
+    promote(registry, immutable, release_digest, tags)
+    summary(f"\nPublished `{registry.image}:{immutable}` at `{release_digest}`. "
+            f"Release tags: {', '.join(tags)}.")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], int(sys.argv[2]))

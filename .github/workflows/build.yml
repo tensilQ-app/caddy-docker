@@ -1,0 +1,96 @@
+name: Build Caddy
+on:
+  schedule:
+    - cron: '18 19 * * *'
+  push:
+    paths:
+      - 'Dockerfile'
+      - '.dockerignore'
+      - 'build.toml'
+      - 'modules*.txt'
+      - 'platforms.txt'
+      - 'scripts/build.py'
+      - 'scripts/config.py'
+      - 'scripts/resolve.sh'
+      - 'scripts/registry.py'
+      - 'tests/**'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build and publish even if the fingerprint matches
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caddy-ghcr
+  queue: max
+
+jobs:
+  configuration:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    outputs:
+      majors: ${{ steps.matrix.outputs.majors }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Test build configuration and OCI retention
+        env:
+          PYTHONPATH: scripts
+        run: python3 -m unittest discover -s tests
+      - id: matrix
+        run: python3 scripts/config.py matrix
+
+  build:
+    needs: configuration
+    name: Caddy ${{ matrix.major }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        major: ${{ fromJSON(needs.configuration.outputs.majors) }}
+    permissions:
+      contents: read
+      packages: write
+    env:
+      MAJOR: ${{ matrix.major }}
+      REVISION: ${{ github.sha }}
+      DEFAULT_REF: refs/heads/${{ github.event.repository.default_branch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Resolve inputs and check the published fingerprint
+        id: prepare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          FORCE: ${{ inputs.force }}
+        run: python3 scripts/build.py prepare "$MAJOR"
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: steps.prepare.outputs.build == 'true' && steps.prepare.outputs.qemu_platforms != ''
+        with:
+          platforms: ${{ steps.prepare.outputs.qemu_platforms }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+        if: steps.prepare.outputs.build == 'true'
+      - name: Install OCI copy utility
+        if: steps.prepare.outputs.build == 'true'
+        run: |
+          if ! command -v skopeo; then
+            sudo apt-get -qq update
+            sudo apt-get -qq install --no-install-recommends skopeo
+          fi
+      - name: Build, test and publish the same OCI index
+        if: steps.prepare.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/build.py publish "$MAJOR"
+      - name: Record failure
+        if: failure()
+        run: echo 'The run failed. Check the failing step before re-running.' >> "$GITHUB_STEP_SUMMARY"

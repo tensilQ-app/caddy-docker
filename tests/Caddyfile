@@ -1,0 +1,8 @@
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	respond /healthz "caddy-custom-ok" 200
+}

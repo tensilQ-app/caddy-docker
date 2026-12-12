@@ -1,0 +1,14 @@
+# Layer 4
+github.com/mholt/caddy-l4
+
+# HTTP rate limiting
+github.com/mholt/caddy-ratelimit
+
+# CrowdSec bundle (HTTP, AppSec, and Layer 4)
+github.com/hslatman/caddy-crowdsec-bouncer
+
+# ACMEProxy DNS provider
+github.com/caddy-dns/acmeproxy
+
+# github.com/caddy-dns/cloudflare
+# github.com/caddy-dns/route53
