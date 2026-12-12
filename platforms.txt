@@ -1,4 +1,5 @@
 # One Docker platform per line. Uncomment to build and test an additional platform.
+# Comments and blank lines do not change the effective platform list.
 linux/amd64
 linux/arm64
 
