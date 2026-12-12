@@ -60,18 +60,12 @@ Standard GitHub-hosted runners are free for public repositories and use the plan
 
 ## Run with Docker Compose
 
-Create a directory for your Compose project and add a `.env` file. Replace `owner` with the GHCR package owner.
-
-```dotenv
-CADDY_IMAGE=ghcr.io/owner/caddy-custom:2
-```
-
-Create `compose.yaml` in the same directory.
+Create `compose.yaml` in your project directory. Replace `owner` in the `image` reference with the GHCR package owner.
 
 ```yaml
 services:
   caddy:
-    image: ${CADDY_IMAGE:?set CADDY_IMAGE in .env}
+    image: ghcr.io/owner/caddy-custom:2
     restart: unless-stopped
     ports:
       - "80:80/tcp"
@@ -144,7 +138,7 @@ ls -ldn data config
 
 ### Update or roll back
 
-To update the current tag, run `docker compose pull caddy` followed by `docker compose up -d caddy`. To roll back, set `CADDY_IMAGE` to a retained immutable tag or a reference such as `ghcr.io/owner/caddy-custom@sha256:DIGEST`, then run the same two commands.
+To update the current tag, run `docker compose pull caddy` followed by `docker compose up -d caddy`. To roll back, edit the `image` in `compose.yaml` and use a retained immutable tag or a reference such as `ghcr.io/owner/caddy-custom@sha256:DIGEST`, then run the same two commands.
 
 A package maintainer can protect a rollback image from cleanup by tagging its digest.
 
