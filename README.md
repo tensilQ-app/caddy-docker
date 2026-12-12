@@ -200,7 +200,9 @@ docker buildx imagetools inspect ghcr.io/owner/caddy-custom:2 --raw |
 oras pull ghcr.io/owner/caddy-custom:source-IMMUTABLE_BUILD_TAG
 ```
 
-Use `oras login ghcr.io` first for a private package. The bundle contains:
+Use `oras login ghcr.io` first for a private package. The initial image predates the source annotation. Its verified companion is available under `source-2.11.9-build.48995611831.1` in its original GHCR package.
+
+The bundle contains:
 
 | File | Contents |
 | --- | --- |
