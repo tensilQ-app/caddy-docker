@@ -13,6 +13,8 @@ on:
       - 'scripts/config.py'
       - 'scripts/resolve.sh'
       - 'scripts/registry.py'
+      - 'scripts/license_bundle.py'
+      - 'LICENSE'
       - 'tests/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:
@@ -48,7 +50,7 @@ jobs:
     needs: configuration
     name: Caddy ${{ matrix.major }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -86,7 +88,11 @@ jobs:
             sudo apt-get -qq update
             sudo apt-get -qq install --no-install-recommends skopeo
           fi
-      - name: Build, test and publish the same OCI index
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        if: steps.prepare.outputs.build == 'true'
+        with:
+          version: '1.3.0'
+      - name: Build, test and publish the OCI index with its source bundle
         if: steps.prepare.outputs.build == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

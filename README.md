@@ -187,7 +187,27 @@ The cleanup checks the Packages and Registry APIs and follows OCI references so 
 
 ## License
 
-The original files in this repository are licensed under the [Apache License 2.0](LICENSE). Caddy, the base image components, Go, xcaddy, the selected plugins, and their dependencies retain their respective upstream licenses. When distributing an image from a fork, review the licenses of its actual contents and satisfy their applicable notice, license text, and source distribution requirements. Changing the plugin list can change those requirements.
+The original files in this repository are licensed under the [Apache License 2.0](LICENSE). Caddy, Alpine, Go, xcaddy, and third-party modules retain their upstream licenses.
+
+Each new published image has an OCI annotation and container label named `io.github.caddy-custom.source-artifact`. The referenced `source-<immutable-build-tag>` is in the same GHCR package, so both the image and its source use the same access permissions. The sources are stored separately from the runtime image layers. A copy of the notice archive is available inside each image at `/usr/share/caddy-custom/notices.tar.gz`.
+
+To retrieve the bundle, follow the reference from the image's metadata. For example:
+
+```sh
+docker buildx imagetools inspect ghcr.io/owner/caddy-custom:2 --raw |
+  jq -r '.annotations["io.github.caddy-custom.source-artifact"]'
+
+oras pull ghcr.io/owner/caddy-custom:source-IMMUTABLE_BUILD_TAG
+```
+
+Use `oras login ghcr.io` first for a private package. The bundle contains:
+
+| File | Contents |
+| --- | --- |
+| `notices.tar.gz` | Upstream license, copyright, patent, and notice files and the exact linked Go and installed Alpine inventories |
+| `sources.tar` | Checksum-verified Go module archives and toolchain sources, Alpine build recipes, patches and distfiles, and the generated Caddy build inputs and repository snapshot |
+
+The workflow verifies the source artifact before uploading and promoting a new image. It preserves source tags during scheduled cleanup. Review the license effects of any new plugins before public distribution, and account for any older images that were published without a source artifact before changing package visibility.
 
 ## References
 

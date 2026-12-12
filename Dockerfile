@@ -18,10 +18,14 @@ RUN --mount=type=cache,target=/go/pkg/mod \
     test "$(awk 'NR == 1 {print $2}' /out/binary-modules.txt)" = "$(cat /verify/go-version.txt)" && \
     awk 'NR == FNR {pins[$2]=$3; next} $1 == "dep" && ($2 in pins) && $3 == pins[$2] {delete pins[$2]} END { for (p in pins) { print "Missing binary dependency:", p, pins[p] > "/dev/stderr"; failed=1 } exit failed }' /verify/pins.tsv /out/binary-modules.txt
 
+FROM scratch AS binary-inventory
+COPY --from=builder /out/binary-modules.txt /binary-modules.txt
+
 FROM ${RUNTIME_IMAGE}
 ARG VERSION
 ARG CREATED
 ARG SOURCE_URL
+ARG SOURCE_ARTIFACT
 ARG REVISION
 ARG FINGERPRINT
 ARG BUILD_ID
@@ -30,6 +34,8 @@ ARG RUNTIME_IMAGE
 LABEL org.opencontainers.image.title="Caddy Custom" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.source="${SOURCE_URL}" \
+      org.opencontainers.image.licenses="" \
+      io.github.caddy-custom.source-artifact="${SOURCE_ARTIFACT}" \
       org.opencontainers.image.documentation="${SOURCE_URL}#readme" \
       org.opencontainers.image.revision="${REVISION}" \
       org.opencontainers.image.created="${CREATED}" \

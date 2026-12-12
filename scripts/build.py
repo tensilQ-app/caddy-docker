@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import config, override, platforms, plugins
+from license_bundle import SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
 
 
@@ -45,8 +46,8 @@ def pinned(repository, tag):
 def fingerprint(builder, runtime, major, platforms, policy, caddyfile):
     parameters = {"builder": builder, "runtime": runtime, "major": major,
                   "platforms": platforms, "policy": policy}
-    files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), caddyfile]
-    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py")]
+    files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), caddyfile]
+    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
     files += sorted((WORK / "source").glob("*.go"))
     state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
@@ -87,7 +88,7 @@ def platform_descriptor(index, platform, reference):
     return matches[0]
 
 
-def smoke(layout, index, platform, version, caddyfile):
+def smoke(layout, index, platform, version, caddyfile, notices_digest):
     system, arch, *variant = platform.split("/")
     tag = platform.removeprefix("linux/").replace("/", "-")
     image = f"caddy-smoke:{tag}"
@@ -105,6 +106,9 @@ def smoke(layout, index, platform, version, caddyfile):
                         'printf "%s\\n" "$CADDY_VERSION"; caddy version', capture=True).splitlines()
     if installed[0] != version or installed[1].split()[0] != version:
         raise ValueError(f"{platform}: unexpected Caddy version: {installed}")
+    notices = command(*run, image, "sha256sum", "/usr/share/caddy-custom/notices.tar.gz", capture=True)
+    if notices.split()[0] != notices_digest:
+        raise ValueError(f"{platform}: source and license notices differ from the published bundle")
     actual = json.loads(command(*run, image, "caddy", "list-modules", "--json", "--skip-standard",
                                 capture=True))
     recognized = {(item.get("package_url"), item.get("version")) for item in actual}
@@ -192,7 +196,10 @@ def main(mode, major):
         (WORK / "state.json").write_text(json.dumps(state))
         registry = Registry(write=True)
         previous = registry.manifest(str(major), missing_ok=True)
-        unchanged = previous and previous[1].get("annotations", {}).get(FINGERPRINT) == signature
+        annotations = previous[1].get("annotations", {}) if previous else {}
+        source = annotations.get(SOURCE_ARTIFACT, "").removeprefix(f"{registry.image}:")
+        unchanged = (annotations.get(FINGERPRINT) == signature and source.startswith("source-")
+                     and registry.manifest(source, missing_ok=True) is not None)
         build = not unchanged or os.environ.get("FORCE") == "true"
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"build={str(build).lower()}", file=out)
@@ -213,30 +220,47 @@ def main(mode, major):
     build_id = f"{os.environ['GITHUB_RUN_ID']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
     immutable = f"{semver}-build.{build_id}"
     registry = Registry(write=True)
+    source_tag = f"source-{immutable}"
+    source_reference = f"{registry.image}:{source_tag}"
     archive = WORK / "image.tar"
     metadata = {
         "BUILDER_IMAGE": state["builder"], "RUNTIME_IMAGE": state["runtime"],
         "VERSION": version, "FINGERPRINT": state["fingerprint"], "BUILD_ID": build_id,
         "SOURCE_URL": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}",
-        "REVISION": os.environ["REVISION"],
+        "REVISION": os.environ["REVISION"], "SOURCE_ARTIFACT": source_reference,
         "CREATED": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
     }
     build_args = [arg for name, value in metadata.items() for arg in ("--build-arg", f"{name}={value}")]
-    command("docker", "buildx", "build", "--platform", ",".join(selected_platforms),
+    platform_list = ",".join(selected_platforms)
+    command("docker", "buildx", "build", "--platform", platform_list, "--target", "binary-inventory",
+            "--output", f"type=local,dest={WORK / 'binary-inventory'}",
+            "--provenance=false", *build_args, ".")
+    summary("Collecting exact source and upstream license and notice files.")
+    bundle = create_bundle(WORK, state["builder"], state["runtime"], selected_platforms)
+    notices = bundle / "notices.tar.gz"
+    notices_digest = file_hash(notices)
+    shutil.copyfile(notices, WORK / "info/notices.tar.gz")
+    command("docker", "buildx", "build", "--platform", platform_list,
             "--output", f"type=oci,dest={archive}", "--provenance=mode=min",
             "--annotation", f"index:{FINGERPRINT}={state['fingerprint']}",
             "--annotation", f"index:org.opencontainers.image.source={metadata['SOURCE_URL']}",
+            "--annotation", f"index:{SOURCE_ARTIFACT}={source_reference}",
             *build_args, ".")
     layout, release_digest, index = load_layout(archive)
     if index.get("annotations", {}).get(FINGERPRINT) != state["fingerprint"]:
         raise ValueError("Exported OCI index is missing its fingerprint")
+    if index.get("annotations", {}).get(SOURCE_ARTIFACT) != source_reference:
+        raise ValueError("Exported OCI index is missing its source bundle reference")
     for platform in selected_platforms:
-        smoke(layout, index, platform, version, override("tests/Caddyfile", major, ""))
+        smoke(layout, index, platform, version, override("tests/Caddyfile", major, ""), notices_digest)
         summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
 
     verify_branch()
     if registry.manifest(immutable, missing_ok=True):
         raise ValueError(f"Immutable tag already exists: {immutable}")
+    source_digest = publish_bundle(registry, source_tag, bundle)
+    summary(f"- Source and notices: `{source_reference}` (`{source_digest}`).")
+    verify_branch()
     command("skopeo", "copy", "--all", "--preserve-digests", f"oci:{layout.resolve()}",
             f"docker://{registry.image}:{immutable}")
     if registry.manifest(immutable)[0] != release_digest:
