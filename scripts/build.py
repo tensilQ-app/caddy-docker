@@ -10,8 +10,8 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from config import config, license_mode, override, platforms, plugins
-from license_bundle import SOURCE_ARTIFACT, collect_inventory, create_bundle, file_hash, publish_bundle
+from config import config, override, platforms, plugins
+from license_bundle import SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
 
 
@@ -43,9 +43,9 @@ def pinned(repository, tag):
     return f"{repository}@{match[1]}"
 
 
-def fingerprint(builder, runtime, major, platforms, policy, caddyfile):
+def fingerprint(builder, runtime, major, platforms, dependency_update, license_mode, caddyfile):
     parameters = {"builder": builder, "runtime": runtime, "major": major,
-                  "platforms": platforms, "policy": policy}
+                  "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode}
     files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), caddyfile]
     files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
@@ -106,10 +106,9 @@ def smoke(layout, index, platform, version, caddyfile, notices_digest):
                         'printf "%s\\n" "$CADDY_VERSION"; caddy version', capture=True).splitlines()
     if installed[0] != version or installed[1].split()[0] != version:
         raise ValueError(f"{platform}: unexpected Caddy version: {installed}")
-    if notices_digest:
-        notices = command(*run, image, "sha256sum", "/usr/share/caddy-custom/notices.tar.gz", capture=True)
-        if notices.split()[0] != notices_digest:
-            raise ValueError(f"{platform}: source and license notices differ from the published bundle")
+    notices = command(*run, image, "sha256sum", "/usr/share/caddy-custom/notices.tar.gz", capture=True)
+    if notices.split()[0] != notices_digest:
+        raise ValueError(f"{platform}: source and license notices differ from the published bundle")
     actual = json.loads(command(*run, image, "caddy", "list-modules", "--json", "--skip-standard",
                                 capture=True))
     recognized = {(item.get("package_url"), item.get("version")) for item in actual}
@@ -167,7 +166,7 @@ def release_tags(version, major, default):
 
 def main(mode, major):
     settings = config()
-    strict = license_mode(settings) == "strict"
+    license_mode = settings["license_mode"]
     selected_platforms = platforms()
     if major not in settings["caddy_major_versions"]:
         raise ValueError(f"Major {major} is not enabled")
@@ -193,27 +192,24 @@ def main(mode, major):
                 "--entrypoint", "sh", builder, "/resolve.sh", version, settings["dependency_update"],
                 ",".join(selected_platforms))
         caddyfile = override("tests/Caddyfile", major, "")
-        signature = fingerprint(builder, runtime, major, selected_platforms, settings["dependency_update"], caddyfile)
+        signature = fingerprint(builder, runtime, major, selected_platforms,
+                                settings["dependency_update"], license_mode, caddyfile)
         state = {"builder": builder, "runtime": runtime, "version": version, "fingerprint": signature}
         (WORK / "state.json").write_text(json.dumps(state))
-        unchanged = False
-        if strict:
-            registry = Registry(write=True)
-            previous = registry.manifest(str(major), missing_ok=True)
-            annotations = previous[1].get("annotations", {}) if previous else {}
-            source = annotations.get(SOURCE_ARTIFACT, "").removeprefix(f"{registry.image}:")
-            unchanged = (annotations.get(FINGERPRINT) == signature and source.startswith("source-")
-                         and registry.manifest(source, missing_ok=True) is not None)
+        registry = Registry(write=True)
+        previous = registry.manifest(str(major), missing_ok=True)
+        annotations = previous[1].get("annotations", {}) if previous else {}
+        source = annotations.get(SOURCE_ARTIFACT, "").removeprefix(f"{registry.image}:")
+        unchanged = (annotations.get(FINGERPRINT) == signature and source.startswith("source-")
+                     and registry.manifest(source, missing_ok=True) is not None)
         build = not unchanged or os.environ.get("FORCE") == "true"
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"build={str(build).lower()}", file=out)
             emulated = sorted({p.split("/")[1] for p in selected_platforms} - {"amd64"})
             print(f"qemu_platforms={','.join(emulated)}", file=out)
-        summary(f"### Caddy {version}\n\nFingerprint `{signature}`. "
+        summary(f"### Caddy {version}\n\nLicense mode: `{license_mode}`. Fingerprint `{signature}`. "
                 + (f"Building and testing {', '.join(selected_platforms)}." if build
                    else "Matches the published build."))
-        if not strict:
-            summary("Report mode: private-use build. GHCR publication is disabled.")
         if not build:
             tags = release_tags(version, major, settings["caddy_default_major"])
             if promote(registry, version, previous[0], tags):
@@ -225,9 +221,9 @@ def main(mode, major):
     semver = version.removeprefix("v")
     build_id = f"{os.environ['GITHUB_RUN_ID']}.{os.environ['GITHUB_RUN_ATTEMPT']}"
     immutable = f"{semver}-build.{build_id}"
-    registry = Registry(write=True) if strict else None
+    registry = Registry(write=True)
     source_tag = f"source-{immutable}"
-    source_reference = f"{registry.image}:{source_tag}" if strict else ""
+    source_reference = f"{registry.image}:{source_tag}"
     archive = WORK / "image.tar"
     metadata = {
         "BUILDER_IMAGE": state["builder"], "RUNTIME_IMAGE": state["runtime"],
@@ -241,39 +237,30 @@ def main(mode, major):
     command("docker", "buildx", "build", "--platform", platform_list, "--target", "binary-inventory",
             "--output", f"type=local,dest={WORK / 'binary-inventory'}",
             "--provenance=false", *build_args, ".")
-    notices_digest = None
-    source_annotation = []
-    if strict:
-        summary("Collecting exact sources and checking upstream license material against license-policy.json.")
-        bundle = create_bundle(WORK, state["builder"], state["runtime"], selected_platforms)
-        notices = bundle / "notices.tar.gz"
-        notices_digest = file_hash(notices)
-        shutil.copyfile(notices, WORK / "info/notices.tar.gz")
-        source_annotation = ["--annotation", f"index:{SOURCE_ARTIFACT}={source_reference}"]
-    else:
-        packages, modules, _, toolchains = collect_inventory(
-            WORK, state["builder"], state["runtime"], selected_platforms, WORK / "report")
-        shutil.copytree(WORK / "report/notices/inventory", WORK / "license-inventory")
-        summary(f"Inventory: {len(modules)} Go module versions, {', '.join(sorted(toolchains))}, "
-                f"and Alpine package lists for {len(packages)} platforms. "
-                "Redistribution terms were not checked.")
+    summary("Collecting exact sources and upstream notices.")
+    if license_mode == "report":
+        summary("Report mode: redistribution review is disabled. The package owner is responsible "
+                "for verifying permission to distribute this image and its source bundle.")
+    bundle = create_bundle(WORK, state["builder"], state["runtime"], selected_platforms,
+                           strict=license_mode == "strict")
+    notices = bundle / "notices.tar.gz"
+    notices_digest = file_hash(notices)
+    shutil.copyfile(notices, WORK / "info/notices.tar.gz")
     command("docker", "buildx", "build", "--platform", platform_list,
             "--output", f"type=oci,dest={archive}", "--provenance=mode=min",
             "--annotation", f"index:{FINGERPRINT}={state['fingerprint']}",
             "--annotation", f"index:org.opencontainers.image.source={metadata['SOURCE_URL']}",
-            *source_annotation, *build_args, ".")
+            "--annotation", f"index:{SOURCE_ARTIFACT}={source_reference}",
+            *build_args, ".")
     layout, release_digest, index = load_layout(archive)
     if index.get("annotations", {}).get(FINGERPRINT) != state["fingerprint"]:
         raise ValueError("Exported OCI index is missing its fingerprint")
-    if strict and index.get("annotations", {}).get(SOURCE_ARTIFACT) != source_reference:
+    if index.get("annotations", {}).get(SOURCE_ARTIFACT) != source_reference:
         raise ValueError("Exported OCI index is missing its source bundle reference")
     for platform in selected_platforms:
         smoke(layout, index, platform, version, override("tests/Caddyfile", major, ""), notices_digest)
         summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
 
-    if not strict:
-        summary(f"Report build tested successfully at `{release_digest}`. No GHCR package or tag was changed.")
-        return
     verify_branch()
     if registry.manifest(immutable, missing_ok=True):
         raise ValueError(f"Immutable tag already exists: {immutable}")

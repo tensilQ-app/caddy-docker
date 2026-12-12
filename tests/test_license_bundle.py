@@ -3,9 +3,11 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
+from unittest.mock import patch
+from urllib.error import HTTPError
 
-from license_bundle import (alpine_checksums, enforce_license_policy, get_notices,
-                            json_stream, license_evidence, read_build_info)
+from license_bundle import (alpine_checksums, collect_go, enforce_license_policy,
+                            get_notices, json_stream, license_evidence, read_build_info, spdx_notices)
 
 
 class LicenseBundleTest(unittest.TestCase):
@@ -68,6 +70,39 @@ class LicenseBundleTest(unittest.TestCase):
             set_module("example.org/other", "v1.0.0", "Reviewed terms")
             with self.assertRaisesRegex(ValueError, "example.org/other@v1.0.0"):
                 enforce_license_policy(audit, policy)
+
+    def test_report_preserves_verified_go_sources_without_a_root_license(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            audit = work / "audit"
+            key = "example.org/mod@v1.0.0"
+            downloaded = work / "module.zip"
+            with zipfile.ZipFile(downloaded, "w") as archive:
+                archive.writestr(f"{key}/main.go", "package mod")
+                archive.writestr(f"{key}/sub/NOTICE", "upstream notice")
+            downloads = [{"Path": "example.org/mod", "Version": "v1.0.0",
+                          "Sum": "h1:verified", "Zip": "/work/module.zip"}]
+            sources, notices = audit / "sources", audit / "notices"
+            with self.assertRaisesRegex(ValueError, "no root license"):
+                collect_go(downloads, {key: "h1:verified"}, audit, sources, notices)
+            with patch("builtins.print") as warning:
+                collect_go(downloads, {key: "h1:verified"}, audit, sources, notices, strict=False)
+            warning.assert_called_once()
+            self.assertEqual((sources / f"{key}.zip").read_bytes(), downloaded.read_bytes())
+            self.assertEqual((notices / key / key / "sub/NOTICE").read_text(), "upstream notice")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                collect_go(downloads, {key: "h1:different"}, audit, sources, notices, strict=False)
+
+    def test_report_warns_when_an_optional_spdx_text_is_unavailable(self):
+        packages = {"linux/amd64": [{"license": "LicenseRef-Custom"}]}
+        with tempfile.TemporaryDirectory() as directory:
+            notices = Path(directory)
+            error = HTTPError("https://example.org", 404, "Not Found", {}, None)
+            with patch("license_bundle.request", side_effect=error), patch("builtins.print") as warning:
+                with self.assertRaises(HTTPError):
+                    spdx_notices(packages, notices)
+                spdx_notices(packages, notices, strict=False)
+            warning.assert_called_once()
 
     def test_parse_go_download_json_stream(self):
         self.assertEqual(list(json_stream('{"Path":"a"}\n{"Path":"b"}\n')), [{"Path": "a"}, {"Path": "b"}])

@@ -11,7 +11,7 @@ import subprocess
 import tarfile
 import zipfile
 from pathlib import Path, PurePosixPath
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
@@ -197,7 +197,7 @@ def alpine_sources(origin, commit, branches, sources, notices):
             get_notices(archive, license_dir / "distfiles" / filename)
 
 
-def spdx_notices(packages, notices):
+def spdx_notices(packages, notices, *, strict=True):
     expressions = {p["license"] for records in packages.values() for p in records}
     identifiers = set()
     for expression in expressions:
@@ -205,8 +205,15 @@ def spdx_notices(packages, notices):
             continue
         identifiers.update(set(re.findall(r"[a-zA-Z0-9.-]+", expression)) - {"AND", "OR", "WITH"})
     for identifier in sorted(identifiers):
-        with request(f"https://raw.githubusercontent.com/spdx/license-list-data/{SPDX_VERSION}/text/{identifier}.txt") as response:
-            write(notices / f"{identifier}.txt", response.read())
+        try:
+            with request(f"https://raw.githubusercontent.com/spdx/license-list-data/{SPDX_VERSION}/text/{identifier}.txt") as response:
+                content = response.read()
+        except (URLError, TimeoutError) as error:
+            if strict:
+                raise
+            print(f"::warning::Could not retrieve SPDX text for Alpine license {identifier}: {error}")
+            continue
+        write(notices / f"{identifier}.txt", content)
 
 
 def read_build_info(text):
@@ -249,7 +256,7 @@ def builder_go(builder, work, *args):
                builder, *args)
 
 
-def collect_go(downloads, wanted, audit, sources, notices):
+def collect_go(downloads, wanted, audit, sources, notices, *, strict=True):
     remaining = dict(wanted)
     for module in downloads:
         key = f"{module['Path']}@{module['Version']}"
@@ -268,13 +275,16 @@ def collect_go(downloads, wanted, audit, sources, notices):
                                            PurePosixPath(filename).name, re.I)
                               for filename in files)
             if not root_notice:
-                if key != IPSTORE:
+                header = b""
+                if key == IPSTORE and f"{key}/ipstore.go" in files:
+                    header = data.read(f"{key}/ipstore.go").split(b"package ipstore", 1)[0]
+                if b"Licensed under the Apache License, Version 2.0" in header:
+                    write(destination / "upstream-source-header.txt", header)
+                    write(destination / "Apache-2.0.txt", Path("LICENSE").read_bytes())
+                elif strict:
                     raise ValueError(f"Go module has no root license; review before publication: {key}")
-                header = data.read(f"{key}/ipstore.go").split(b"package ipstore", 1)[0]
-                if b"Licensed under the Apache License, Version 2.0" not in header:
-                    raise ValueError(f"Approved ipstore source header is missing: {key}")
-                write(destination / "upstream-source-header.txt", header)
-                write(destination / "Apache-2.0.txt", Path("LICENSE").read_bytes())
+                else:
+                    print(f"::warning::Go module has no root license: {key}")
         get_notices(archive, destination)
     if remaining:
         raise ValueError(f"Go source downloads incomplete: {', '.join(sorted(remaining))}")
@@ -369,7 +379,7 @@ def enforce_license_policy(audit, policy=Path("license-policy.json")):
                          "obligations before updating license-policy.json:\n" + details)
 
 
-def create_bundle(work, builder, runtime, platforms):
+def create_bundle(work, builder, runtime, platforms, *, strict=True):
     audit = work / "audit"
     sources = audit / "sources"
     notices = audit / "notices"
@@ -378,12 +388,13 @@ def create_bundle(work, builder, runtime, platforms):
         alpine = [pool.submit(alpine_sources, origin, commit, branches[key], sources / "alpine",
                               notices / "alpine") for key in sorted(branches) for origin, commit in [key]]
         downloads = json_stream(builder_go(builder, work, "mod", "download", "-json", *sorted(wanted)))
-        collect_go(downloads, wanted, audit, sources / "go-modules", notices / "go-modules")
+        collect_go(downloads, wanted, audit, sources / "go-modules", notices / "go-modules", strict=strict)
         collect_toolchains(go_versions, sources / "go-toolchains", notices / "go-toolchains")
         for job in alpine:
             job.result()
-    enforce_license_policy(audit)
-    spdx_notices(by_platform, notices / "alpine-license-texts")
+    if strict:
+        enforce_license_policy(audit)
+    spdx_notices(by_platform, notices / "alpine-license-texts", strict=strict)
     write(notices / "Caddy-Docker-LICENSE", Path("LICENSE").read_bytes())
     (sources / "caddy-build").mkdir()
     selected = [name for name in run("git", "ls-files").splitlines()

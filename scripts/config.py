@@ -29,10 +29,6 @@ def config():
     return settings
 
 
-def license_mode(settings):
-    return "report" if os.environ.get("REPORT_ONLY") == "true" else settings["license_mode"]
-
-
 def platforms(source=Path("platforms.txt")):
     supported = {"linux/amd64", "linux/arm64", "linux/arm/v6", "linux/arm/v7",
                  "linux/ppc64le", "linux/riscv64", "linux/s390x"}
@@ -80,9 +76,7 @@ def plugins(major):
 if __name__ == "__main__":
     if sys.argv[1] == "matrix":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-            settings = config()
-            print("majors=" + json.dumps(settings["caddy_major_versions"]), file=output)
-            print("license_mode=" + license_mode(settings), file=output)
+            print("majors=" + json.dumps(config()["caddy_major_versions"]), file=output)
     elif sys.argv[1] == "plugins":
         for plugin in plugins(int(sys.argv[2])):
             print(plugin)

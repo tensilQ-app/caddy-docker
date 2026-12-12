@@ -122,9 +122,6 @@ def plan(versions, manifests, attachments, settings, now):
 def main():
     settings = config()
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-        if settings["license_mode"] == "report":
-            print("GHCR cleanup is disabled in report mode.", file=summary)
-            return
         if not settings["cleanup_enabled"]:
             print("Cleanup is disabled in build.toml.", file=summary)
             return
