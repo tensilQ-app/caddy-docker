@@ -106,6 +106,9 @@ def smoke(layout, index, platform, version, caddyfile, notices_digest):
                         'printf "%s\\n" "$CADDY_VERSION"; caddy version', capture=True).splitlines()
     if installed[0] != version or installed[1].split()[0] != version:
         raise ValueError(f"{platform}: unexpected Caddy version: {installed}")
+    capability = command(*run, image, "getcap", "/usr/bin/caddy", capture=True).strip()
+    if capability != "/usr/bin/caddy cap_net_bind_service=p":
+        raise ValueError(f"{platform}: unexpected Caddy file capability: {capability}")
     notices = command(*run, image, "sha256sum", "/usr/share/caddy-custom/notices.tar.gz", capture=True)
     if notices.split()[0] != notices_digest:
         raise ValueError(f"{platform}: source and license notices differ from the published bundle")

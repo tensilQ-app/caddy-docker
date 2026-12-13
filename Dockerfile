@@ -50,7 +50,8 @@ LABEL org.opencontainers.image.title="Caddy Custom" \
       io.github.caddy-custom.builder="${BUILDER_IMAGE}" \
       io.github.caddy-custom.fingerprint="${FINGERPRINT}" \
       io.github.caddy-custom.build-id="${BUILD_ID}"
-COPY --from=builder /out/caddy /usr/bin/caddy
-RUN setcap cap_net_bind_service=+p /usr/bin/caddy
+RUN --mount=type=bind,from=builder,source=/out/caddy,target=/tmp/caddy-binary \
+    install -m 0755 /tmp/caddy-binary /usr/bin/caddy && \
+    setcap cap_net_bind_service=+p /usr/bin/caddy
 COPY --from=builder /out/binary-modules.txt /usr/share/caddy-custom/binary-modules.txt
 COPY .build/info/ /usr/share/caddy-custom/
