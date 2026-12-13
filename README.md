@@ -2,6 +2,13 @@
 
 Build and publish a multi-platform Caddy image with your own Go modules. The workflow uses the official Caddy Alpine images and publishes one image index to GitHub Container Registry (GHCR). AMD64 and ARM64 are enabled by default.
 
+## How the image is built
+
+1. **Select the base images.** GitHub Actions resolves the official `caddy:2-builder-alpine` and `caddy:2-alpine` tags to immutable digests and verifies that they use the same Caddy version.
+2. **Resolve and compile Caddy.** The official builder supplies Go and xcaddy. The selected module list feeds xcaddy, which prepares the Go workspace. Go resolves the dependencies under the configured update policy. Buildx cross-compiles Caddy on the AMD64 runner using that workspace and the builder's bundled Go toolchain. The default targets are `linux/amd64` and `linux/arm64`. [Module list](modules.txt) · [Build settings](build.toml) · [Platform list](platforms.txt)
+3. **Assemble the runtime image.** The official `caddy:2-alpine` base provides Alpine packages, CA certificates, the default Caddyfile, the standard startup command, and the `/data` and `/config` paths. The Dockerfile installs the custom executable at `/usr/bin/caddy` and grants it permission to bind to low ports in the same layer. Go and xcaddy stay in the builder stage. The stock Caddy executable remains in an inherited base layer. [Dockerfile](Dockerfile)
+4. **Test and publish.** The workflow checks the Caddy version, registered modules, executable capability, Caddyfile, and HTTP response for each platform. QEMU runs the non-native smoke tests. Passing builds are published as one multi-platform image index in GHCR. The image contains the notices, and its metadata links to the corresponding source bundle in GHCR. [Build workflow](.github/workflows/build.yml)
+
 ## Build from your own fork
 
 1. Open the upstream repository on GitHub. Select **Fork → Create fork**, choose your account or organization, and keep the default branch.
@@ -36,11 +43,8 @@ The current official Caddy Alpine images provide `linux/amd64`, `linux/arm64`, `
 
 The build runs daily at 19:18 UTC, on pushes to the default branch that change build inputs, and on manual request. To publish a fresh build with the same fingerprint, check **force** when starting a manual run.
 
-- The builder and runtime each use a digest of the official Alpine image. The workflow checks that both correspond to the same Caddy version.
-- The official builder supplies Go and xcaddy. `GOTOOLCHAIN=local` keeps the bundled Go toolchain in use.
 - `dependency_update` in [`build.toml`](build.toml) accepts `none`, `patch`, or `minor`. The default is `patch`. Go's minimal version selection can raise transitive versions as required by other upgrades. The workflow checks the exact versions of Caddy and the selected plugins before publishing.
 - The fingerprint includes both base digests, Go and xcaddy versions, the resolved Go graph, selected modules, platforms, license mode, and build recipe. An unchanged fingerprint skips compilation and publication. Retention settings and the default major selection are outside the fingerprint. Changing the default major can point `latest` at an existing build.
-- Buildx cross-compiles using the AMD64 builder. The workflow validates the resulting binaries, registered modules, test Caddyfile, and HTTP response for every selected platform. It uses QEMU for non-native tests on the AMD64 runner. The workflow uploads the tested OCI index without changing its digest.
 - The workflow publishes the immutable build tag first and then updates the release tags. A registry error can interrupt updates to the release tags. A later run checks the tags again.
 
 `caddy_major_versions` controls the build matrix. `caddy_default_major` selects which major version receives `latest`. The current build recipe supports Caddy 2. Before adding a future major version, verify the official image, xcaddy, import path and smoke test interface. If a future major needs a different plugin set, an optional `modules-<major>.txt` replaces the shared list for that major. A major can also use its own `tests/Caddyfile-<major>`.
