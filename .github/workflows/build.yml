@@ -16,6 +16,7 @@ on:
       - 'scripts/license_bundle.py'
       - 'LICENSE'
       - 'license-policy.json'
+      - 'upstream-notices/go-openapi-core-json-v0.0.5-NOTICE'
       - 'tests/**'
       - '.github/workflows/build.yml'
   workflow_dispatch:

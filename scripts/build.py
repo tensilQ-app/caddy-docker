@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import config, override, platforms, plugins
-from license_bundle import SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
+from license_bundle import CORE_JSON_NOTICE, SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
 
 
@@ -46,7 +46,7 @@ def pinned(repository, tag):
 def fingerprint(builder, runtime, major, platforms, dependency_update, license_mode, caddyfile):
     parameters = {"builder": builder, "runtime": runtime, "major": major,
                   "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode}
-    files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), caddyfile]
+    files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), CORE_JSON_NOTICE, caddyfile]
     files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
     files += sorted((WORK / "source").glob("*.go"))

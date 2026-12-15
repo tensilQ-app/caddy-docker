@@ -21,6 +21,7 @@ SOURCE_ARTIFACT = "io.github.caddy-custom.source-artifact"
 SOURCE_TYPE = "application/vnd.caddy-custom.sources.v1"
 SOURCE_FILES = ("notices.tar.gz", "sources.tar")
 IPSTORE = "github.com/hslatman/ipstore@v0.5.0"
+CORE_JSON_NOTICE = Path("upstream-notices/go-openapi-core-json-v0.0.5-NOTICE")
 NOTICE = re.compile(r"^(?:licen[sc]e|copying|copyright|notice|patents|unlicense|eula|terms|redistribution)(?:[._-].*)?$", re.I)
 SHA512 = re.compile(r"([0-9a-f]{128})\s+(\S+)")
 APORT = re.compile(r"[a-zA-Z0-9_.+-]+")
@@ -286,6 +287,10 @@ def collect_go(downloads, wanted, audit, sources, notices, *, strict=True):
                 else:
                     print(f"::warning::Go module has no root license: {key}")
         get_notices(archive, destination)
+        if key == "github.com/go-openapi/core/json@v0.0.5":
+            # Go inherits the root LICENSE but omits the root NOTICE from this submodule ZIP.
+            # https://github.com/go-openapi/core/blob/40cd85afd478c7f396a9454a7ad424751c267d1d/NOTICE
+            write(destination / "NOTICE.upstream", CORE_JSON_NOTICE.read_bytes())
     if remaining:
         raise ValueError(f"Go source downloads incomplete: {', '.join(sorted(remaining))}")
 
@@ -398,7 +403,7 @@ def create_bundle(work, builder, runtime, platforms, *, strict=True):
     write(notices / "Caddy-Docker-LICENSE", Path("LICENSE").read_bytes())
     (sources / "caddy-build").mkdir()
     selected = [name for name in run("git", "ls-files").splitlines()
-                if name in {".dockerignore", "Dockerfile", "LICENSE", "build.toml", "platforms.txt", "license-policy.json",
+                if name in {CORE_JSON_NOTICE.as_posix(), ".dockerignore", "Dockerfile", "LICENSE", "build.toml", "platforms.txt", "license-policy.json",
                             ".github/workflows/build.yml", "scripts/build.py", "scripts/config.py",
                             "scripts/license_bundle.py", "scripts/registry.py", "scripts/resolve.sh"}
                 or re.fullmatch(r"modules(?:-[0-9]+)?\.txt|tests/Caddyfile(?:-[0-9]+)?", name)]
