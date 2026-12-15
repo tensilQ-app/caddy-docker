@@ -30,6 +30,7 @@ COPY --from=stock /usr/share/caddy/index.html /stock-index.html
 
 FROM stock
 ARG VERSION
+ARG IMAGE_VERSION
 ARG CREATED
 ARG SOURCE_URL
 ARG SOURCE_ARTIFACT
@@ -39,7 +40,8 @@ ARG BUILD_ID
 ARG BUILDER_IMAGE
 ARG RUNTIME_IMAGE
 LABEL org.opencontainers.image.title="Caddy Custom" \
-      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.version="${IMAGE_VERSION}" \
+      io.github.caddy-custom.caddy-version="${VERSION}" \
       org.opencontainers.image.source="${SOURCE_URL}" \
       org.opencontainers.image.licenses="" \
       io.github.caddy-custom.source-artifact="${SOURCE_ARTIFACT}" \

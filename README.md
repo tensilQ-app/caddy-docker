@@ -45,11 +45,17 @@ The build runs daily at 19:18 UTC, on pushes to the default branch that change b
 
 - `dependency_update` in [`build.toml`](build.toml) accepts `none`, `patch`, or `minor`. The default is `patch`. Go's minimal version selection can raise transitive versions as required by other upgrades. The workflow checks the exact versions of Caddy and the selected plugins before publishing.
 - The fingerprint includes both base digests, Go and xcaddy versions, the resolved Go graph, selected modules, platforms, license mode, and build recipe. An unchanged fingerprint skips compilation and publication. Retention settings and the default major selection are outside the fingerprint. Changing the default major can point `latest` at an existing build.
-- The workflow publishes the immutable build tag first and then updates the release tags. A registry error can interrupt updates to the release tags. A later run checks the tags again.
+- The workflow publishes the immutable image and GitHub release before updating the moving image tags. A registry error can interrupt updates to the release tags. A later run checks the tags again.
 
 `caddy_major_versions` controls the build matrix. `caddy_default_major` selects which major version receives `latest`. The current build recipe supports Caddy 2. Before adding a future major version, verify the official image, xcaddy, import path and smoke test interface. If a future major needs a different plugin set, an optional `modules-<major>.txt` replaces the shared list for that major. A major can also use its own `tests/Caddyfile-<major>`.
 
 Standard GitHub-hosted runners are free for public repositories and use the plan allowance for private repositories. Host and package limits are documented in the links below.
+
+## Release notes
+
+Each newly published build has a GitHub release with the same identifier as its immutable image tag. The notes compare the build with the image previously published under its major tag, covering changes to Caddy, Go, xcaddy, the base images, plugins, resolved Go module versions, and bundled notices. Arcane uses the image version label to find these notes. Keep using the major image tag in Compose.
+
+The workflow keeps the newest managed GitHub release per Caddy major. It leaves unrelated releases, Git tags, and GHCR image retention alone.
 
 ## Image tags
 

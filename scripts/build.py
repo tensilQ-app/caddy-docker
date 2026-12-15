@@ -13,6 +13,7 @@ from pathlib import Path
 from config import config, override, platforms, plugins
 from license_bundle import CORE_JSON_NOTICE, SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
+from release_notes import IMAGE_VERSION, prune_releases, publish_release, read_previous, release_body
 
 
 WORK = Path(".build")
@@ -47,7 +48,7 @@ def fingerprint(builder, runtime, major, platforms, dependency_update, license_m
     parameters = {"builder": builder, "runtime": runtime, "major": major,
                   "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode}
     files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), CORE_JSON_NOTICE, caddyfile]
-    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py")]
+    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
     files += sorted((WORK / "source").glob("*.go"))
     state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
@@ -88,7 +89,7 @@ def platform_descriptor(index, platform, reference):
     return matches[0]
 
 
-def smoke(layout, index, platform, version, caddyfile, notices_digest):
+def smoke(layout, index, platform, version, image_version, caddyfile, notices_digest):
     system, arch, *variant = platform.split("/")
     tag = platform.removeprefix("linux/").replace("/", "-")
     image = f"caddy-smoke:{tag}"
@@ -101,6 +102,10 @@ def smoke(layout, index, platform, version, caddyfile, notices_digest):
     override_variant = ["--override-variant", variant[0]] if variant else []
     command("skopeo", "--override-os", system, "--override-arch", arch, *override_variant, "copy",
             f"oci:{single.resolve()}", f"docker-daemon:{image}")
+    labels = json.loads(command("docker", "image", "inspect", "--format", "{{json .Config.Labels}}",
+                                image, capture=True))
+    if labels.get(IMAGE_VERSION) != image_version:
+        raise ValueError(f"{platform}: image version label does not match the release tag")
     run = ("docker", "run", "--rm", "--platform", platform)
     installed = command(*run, "--entrypoint", "sh", image, "-ec",
                         'printf "%s\\n" "$CADDY_VERSION"; caddy version', capture=True).splitlines()
@@ -217,6 +222,7 @@ def main(mode, major):
             tags = release_tags(version, major, settings["caddy_default_major"])
             if promote(registry, version, previous[0], tags):
                 summary(f"Reconciled release aliases for {version}.")
+            prune_releases(command, major, annotations.get(IMAGE_VERSION))
         return
 
     state = json.loads((WORK / "state.json").read_text())
@@ -230,7 +236,7 @@ def main(mode, major):
     archive = WORK / "image.tar"
     metadata = {
         "BUILDER_IMAGE": state["builder"], "RUNTIME_IMAGE": state["runtime"],
-        "VERSION": version, "FINGERPRINT": state["fingerprint"], "BUILD_ID": build_id,
+        "VERSION": version, "IMAGE_VERSION": immutable, "FINGERPRINT": state["fingerprint"], "BUILD_ID": build_id,
         "SOURCE_URL": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}",
         "REVISION": os.environ["REVISION"], "SOURCE_ARTIFACT": source_reference,
         "CREATED": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
@@ -251,6 +257,7 @@ def main(mode, major):
     shutil.copyfile(notices, WORK / "info/notices.tar.gz")
     command("docker", "buildx", "build", "--platform", platform_list,
             "--output", f"type=oci,dest={archive}", "--provenance=mode=min",
+            "--annotation", f"index:{IMAGE_VERSION}={immutable}",
             "--annotation", f"index:{FINGERPRINT}={state['fingerprint']}",
             "--annotation", f"index:org.opencontainers.image.source={metadata['SOURCE_URL']}",
             "--annotation", f"index:{SOURCE_ARTIFACT}={source_reference}",
@@ -261,12 +268,16 @@ def main(mode, major):
     if index.get("annotations", {}).get(SOURCE_ARTIFACT) != source_reference:
         raise ValueError("Exported OCI index is missing its source bundle reference")
     for platform in selected_platforms:
-        smoke(layout, index, platform, version, override("tests/Caddyfile", major, ""), notices_digest)
+        smoke(layout, index, platform, version, immutable, override("tests/Caddyfile", major, ""), notices_digest)
         summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
 
     verify_branch()
     if registry.manifest(immutable, missing_ok=True):
         raise ValueError(f"Immutable tag already exists: {immutable}")
+    previous = read_previous(command, registry, major, platform_name, WORK / "previous")
+    notes = WORK / "release-notes.md"
+    notes.write_text(release_body(metadata["SOURCE_URL"], f"{registry.image}:{immutable}", WORK / "info",
+                                  metadata, selected_platforms, previous))
     source_digest = publish_bundle(registry, source_tag, bundle)
     summary(f"- Source and notices: `{source_reference}` (`{source_digest}`).")
     verify_branch()
@@ -275,7 +286,10 @@ def main(mode, major):
     if registry.manifest(immutable)[0] != release_digest:
         raise ValueError(f"Published digest does not match the tested OCI archive: {immutable}")
     tags = release_tags(version, major, settings["caddy_default_major"])
+    verify_branch()
+    publish_release(command, immutable, notes, major == settings["caddy_default_major"])
     promote(registry, immutable, release_digest, tags)
+    prune_releases(command, major, immutable)
     summary(f"\nPublished `{registry.image}:{immutable}` at `{release_digest}`. "
             f"Release tags: {', '.join(tags)}.")
 
