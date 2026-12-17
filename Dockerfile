@@ -20,15 +20,19 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM ${RUNTIME_IMAGE} AS stock
 
+FROM stock AS runtime
+RUN apk add --no-cache --upgrade 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'
+
 FROM scratch AS binary-inventory
 COPY --from=builder /out/binary-modules.txt /binary-modules.txt
 COPY --from=stock /usr/bin/caddy /stock-caddy
-COPY --from=stock /lib/apk/db/installed /apk-installed
+COPY --from=stock /lib/apk/db/installed /stock-apk-installed
+COPY --from=runtime /lib/apk/db/installed /apk-installed
 COPY --from=stock /etc/alpine-release /alpine-release
 COPY --from=stock /etc/caddy/Caddyfile /stock-Caddyfile
 COPY --from=stock /usr/share/caddy/index.html /stock-index.html
 
-FROM stock
+FROM runtime
 ARG VERSION
 ARG IMAGE_VERSION
 ARG CREATED

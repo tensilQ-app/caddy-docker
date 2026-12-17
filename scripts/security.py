@@ -101,25 +101,9 @@ def pull_platforms(command, image, platforms):
 
 
 def vulnerability_notes(previous, current):
-    lines = ["", "## Vulnerabilities", ""]
-    common = sorted(previous.keys() & current.keys())
-    if not common:
-        return [
-            *lines, "Trivy scanned the new image. A comparable previous image was unavailable.",
-        ]
-    removed = {}
-    for platform in common:
-        for finding in previous[platform] - current[platform]:
-            removed.setdefault(finding, []).append(platform)
-    lines.append("Compared with the previous image using the same Trivy database snapshot.")
-    if removed:
-        lines += ["", "### No longer detected in the new image", "", "| Vulnerability | Component | Architectures |",
-                  "| --- | --- | --- |"]
-        for (ecosystem, package, vulnerability), platforms in sorted(removed.items()):
-            lines.append(f"| `{vulnerability}` | `{package}` ({ecosystem}) | {', '.join(platforms)} |")
-    else:
-        lines += ["", "Trivy detected no removed vulnerabilities on the compared architectures."]
-    return lines
+    if any(previous[platform] - current[platform] for platform in previous.keys() & current.keys()):
+        return ["", "## Security maintenance", "", "This build includes security updates."]
+    return []
 
 
 def scan_published():

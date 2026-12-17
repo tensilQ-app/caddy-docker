@@ -92,7 +92,7 @@ def platform_descriptor(index, platform, reference):
     return matches[0]
 
 
-def smoke(layout, index, platform, version, image_version, caddyfile, notices_digest):
+def smoke(layout, index, platform, version, image_version, caddyfile, notices_digest, apk_digest):
     system, arch, *variant = platform.split("/")
     tag = platform.removeprefix("linux/").replace("/", "-")
     image = f"caddy-smoke:{tag}"
@@ -120,6 +120,9 @@ def smoke(layout, index, platform, version, image_version, caddyfile, notices_di
     notices = command(*run, image, "sha256sum", "/usr/share/caddy-custom/notices.tar.gz", capture=True)
     if notices.split()[0] != notices_digest:
         raise ValueError(f"{platform}: source and license notices differ from the published bundle")
+    installed_apks = command(*run, image, "sha256sum", "/lib/apk/db/installed", capture=True)
+    if installed_apks.split()[0] != apk_digest:
+        raise ValueError(f"{platform}: runtime packages differ from the audited inventory")
     actual = json.loads(command(*run, image, "caddy", "list-modules", "--json", "--skip-standard",
                                 capture=True))
     recognized = {(item.get("package_url"), item.get("version")) for item in actual}
@@ -272,8 +275,10 @@ def main(mode, major):
         raise ValueError("Exported OCI index is missing its source bundle reference")
     candidate_images = {}
     for platform in selected_platforms:
+        audited_apks = bundle / "notices" / "inventory" / platform.removeprefix("linux/").replace("/", "-") / "apk-installed"
         candidate_images[platform] = smoke(layout, index, platform, version, immutable,
-                                           override("tests/Caddyfile", major, ""), notices_digest)
+                                           override("tests/Caddyfile", major, ""), notices_digest,
+                                           file_hash(audited_apks))
         summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
     download_database(command)
     candidate_findings = scan_platforms(command, candidate_images, "candidate")

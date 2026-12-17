@@ -325,8 +325,12 @@ def collect_inventory(work, builder, runtime, platforms, audit):
         if not release:
             raise ValueError(f"Unrecognized Alpine release for {platform}")
         records = read_apks(inventory / "apk-installed")
-        by_platform[platform] = records
-        for record in records:
+        # Replaced packages remain in the inherited layers of the image.
+        stock_records = read_apks(inventory / "stock-apk-installed")
+        by_platform[platform] = records + [record for record in stock_records if record not in records]
+        write(evidence / tag / "apk-installed", (inventory / "apk-installed").read_bytes())
+        write(evidence / tag / "stock-apk-installed", (inventory / "stock-apk-installed").read_bytes())
+        for record in by_platform[platform]:
             key = record["origin"], record["commit"]
             branches.setdefault(key, set()).add(f"v{release[0]}")
         stock = builder_go(builder, work, "version", "-m", f"/work/{inventory.relative_to(work)}/stock-caddy")
