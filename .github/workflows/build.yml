@@ -1,7 +1,9 @@
 name: Build Caddy
+run-name: ${{ github.event.schedule == '41 * * * *' && 'Build Caddy (automatic retry check)' || 'Build Caddy' }}
 on:
   schedule:
     - cron: '18 19 * * *'
+    - cron: '41 * * * *'
   push:
     paths:
       - 'Dockerfile'
@@ -15,6 +17,7 @@ on:
       - 'scripts/registry.py'
       - 'scripts/release_notes.py'
       - 'scripts/security.py'
+      - 'scripts/retry_release.py'
       - 'scripts/license_bundle.py'
       - 'LICENSE'
       - 'license-policy.json'
@@ -39,19 +42,32 @@ jobs:
   configuration:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
     outputs:
       majors: ${{ steps.matrix.outputs.majors }}
+      retry: ${{ steps.retry.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check whether a failed build is due for an automatic retry
+        id: retry
+        if: github.event_name == 'schedule' && github.event.schedule == '41 * * * *'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/retry_release.py
       - name: Test build configuration and OCI retention
+        if: steps.retry.outputs.build != 'false'
         env:
           PYTHONPATH: scripts
         run: python3 -m unittest discover -s tests
       - id: matrix
+        if: steps.retry.outputs.build != 'false'
         run: python3 scripts/config.py matrix
 
   build:
     needs: configuration
+    if: needs.configuration.outputs.retry != 'false'
     name: Caddy ${{ matrix.major }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60

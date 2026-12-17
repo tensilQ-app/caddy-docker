@@ -5,8 +5,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from retry_release import ALPINE_PENDING
+
 TRIVY = "aquasec/trivy:0.76.1"
 REPORTS = Path(".build/security")
+GATE_FINDINGS = 42
+
+
+class AlpinePackagesPending(ValueError):
+    """The release gate found fixable vulnerabilities only in Alpine packages."""
 
 
 def trivy(command, *args):
@@ -30,22 +37,42 @@ def scan_image(command, image, platform, label, *, gate=False):
     if not {"alpine", "gobinary"} <= scanned:
         raise ValueError(f"{platform}: Trivy did not inventory both Alpine packages and the Go binary")
     if gate:
-        trivy(command, "--image-src", "docker", "--scanners", "vuln", "--skip-db-update",
-              "--ignore-unfixed", "--severity", "HIGH,CRITICAL", "--exit-code", "1", image)
+        gate_report = f"gate-{name}"
+        try:
+            trivy(command, "--image-src", "docker", "--scanners", "vuln", "--skip-db-update",
+                  "--ignore-unfixed", "--severity", "HIGH,CRITICAL", "--exit-code", str(GATE_FINDINGS),
+                  "--format", "json", "--output", f"/work/{gate_report}", image)
+        except subprocess.CalledProcessError as error:
+            if error.returncode != GATE_FINDINGS:
+                raise
+            blocked = json.loads((REPORTS / gate_report).read_text())["Results"]
+            findings = [(entry["Type"], item) for entry in blocked
+                        for item in entry.get("Vulnerabilities") or []]
+            for _, finding in findings:
+                print(f"{platform}: {finding['VulnerabilityID']} {finding['PkgName']} "
+                      f"{finding['InstalledVersion']} → {finding.get('FixedVersion', 'unknown')}", flush=True)
+            if findings and all(ecosystem == "alpine" and item.get("FixedVersion") for ecosystem, item in findings):
+                raise AlpinePackagesPending(f"{platform}: fixed Alpine package versions are required") from error
+            raise
     return {(entry["Type"], item["PkgName"], item["VulnerabilityID"])
             for entry in results for item in entry.get("Vulnerabilities") or []}
 
 
 def scan_platforms(command, images, label, *, gate=False):
-    results, failed = {}, []
+    results, failed, waiting = {}, [], []
     for platform, image in sorted(images.items()):
         try:
             results[platform] = scan_image(command, image, platform, label, gate=gate)
+        except AlpinePackagesPending as error:
+            print(f"::error::Trivy {label} {platform}: {error}", flush=True)
+            waiting.append(platform)
         except (subprocess.CalledProcessError, ValueError) as error:
             print(f"::error::Trivy {label} {platform}: {error}", flush=True)
             failed.append(platform)
-    if failed:
-        raise ValueError(f"Trivy {label} failed on {', '.join(failed)}")
+    if label == "candidate" and waiting and not failed:
+        print(ALPINE_PENDING, flush=True)
+    if failed or waiting:
+        raise ValueError(f"Trivy {label} failed on {', '.join(failed + waiting)}")
     return results
 
 

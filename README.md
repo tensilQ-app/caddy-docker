@@ -55,6 +55,8 @@ Standard GitHub-hosted runners are free for public repositories and use the plan
 
 Each release candidate is scanned with Trivy on every built platform. A fixable HIGH or CRITICAL finding blocks publication. The scheduled security workflow scans the published major tags daily and keeps JSON reports for seven days. [Published image scan](.github/workflows/security.yml)
 
+The build also checks hourly for retryable failures. It can make two automatic attempts within 24 hours, at least two hours apart. Temporary network or registry failures and release gates waiting for fixed Alpine packages qualify. Every attempt runs the full build and security checks.
+
 ## Release notes
 
 Each newly published build has a GitHub release with the same identifier as its immutable image tag. The notes compare the build with the image previously published under its major tag, covering changes to Caddy, Go, xcaddy, the base images, plugins, resolved Go module versions, and bundled notices. The vulnerability section lists findings present in the previous published image and absent from the new one on comparable architectures. Both images are scanned with the same Trivy database snapshot. Arcane uses the image version label to find these notes. Keep using the major image tag in Compose.

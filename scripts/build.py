@@ -51,7 +51,7 @@ def fingerprint(builder, runtime, major, platforms, dependency_update, license_m
     parameters = {"builder": builder, "runtime": runtime, "major": major,
                   "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode}
     files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), CORE_JSON_NOTICE, caddyfile]
-    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py", "security.py")]
+    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py", "security.py", "retry_release.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
     files += sorted((WORK / "source").glob("*.go"))
     state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
