@@ -20,19 +20,19 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 
 FROM ${RUNTIME_IMAGE} AS stock
 
+FROM stock AS package-probe
+RUN apk upgrade --no-cache
+
+FROM scratch AS package-inventory
+COPY --from=stock /lib/apk/db/installed /stock-apk-installed
+COPY --from=package-probe /lib/apk/db/installed /apk-installed
+
 FROM stock AS runtime
+ARG TARGETPLATFORM
+ARG APK_UPGRADE_PLATFORMS=all
 RUN --mount=type=bind,from=builder,source=/out/caddy,target=/tmp/caddy-binary \
     set -eu; \
-    set --; \
-    for requirement in 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'; do \
-        package="${requirement%%>=*}"; \
-        minimum="${requirement#*>=}"; \
-        installed="$(awk -v package="$package" '/^P:/ { name = substr($0, 3) } /^V:/ && name == package { print substr($0, 3); exit }' /lib/apk/db/installed)"; \
-        if [ -z "$installed" ] || [ "$(apk version -t "$installed" "$minimum")" = "<" ]; then \
-            set -- "$@" "$requirement"; \
-        fi; \
-    done; \
-    if [ "$#" -gt 0 ]; then apk add --no-cache --upgrade "$@"; fi; \
+    case ",$APK_UPGRADE_PLATFORMS," in *,all,*|*",$TARGETPLATFORM,"*) apk upgrade --no-cache ;; esac; \
     install -m 0755 /tmp/caddy-binary /usr/bin/caddy; \
     setcap cap_net_bind_service=+p /usr/bin/caddy
 

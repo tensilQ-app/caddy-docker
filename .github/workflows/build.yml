@@ -47,6 +47,7 @@ jobs:
       actions: read
     outputs:
       majors: ${{ steps.matrix.outputs.majors }}
+      qemu_platforms: ${{ steps.matrix.outputs.qemu_platforms }}
       retry: ${{ steps.retry.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -89,18 +90,17 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        if: needs.configuration.outputs.qemu_platforms != ''
+        with:
+          platforms: ${{ needs.configuration.outputs.qemu_platforms }}
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Resolve inputs and check the published fingerprint
         id: prepare
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           FORCE: ${{ inputs.force }}
         run: python3 scripts/build.py prepare "$MAJOR"
-      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
-        if: steps.prepare.outputs.build == 'true' && steps.prepare.outputs.qemu_platforms != ''
-        with:
-          platforms: ${{ steps.prepare.outputs.qemu_platforms }}
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-        if: steps.prepare.outputs.build == 'true'
       - name: Install OCI copy utility
         if: steps.prepare.outputs.build == 'true'
         run: |

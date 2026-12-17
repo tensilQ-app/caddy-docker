@@ -77,6 +77,8 @@ if __name__ == "__main__":
     if sys.argv[1] == "matrix":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print("majors=" + json.dumps(config()["caddy_major_versions"]), file=output)
+            emulated = sorted({platform.split("/")[1] for platform in platforms()} - {"amd64"})
+            print(f"qemu_platforms={','.join(emulated)}", file=output)
     elif sys.argv[1] == "plugins":
         for plugin in plugins(int(sys.argv[2])):
             print(plugin)

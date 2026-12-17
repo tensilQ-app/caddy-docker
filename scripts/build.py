@@ -11,11 +11,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from config import config, override, platforms, plugins
-from license_bundle import CORE_JSON_NOTICE, SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
+from license_bundle import CORE_JSON_NOTICE, SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle, read_apks
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
 from release_notes import IMAGE_VERSION, prune_releases, public_platforms, publish_release, read_previous, release_body
 
 
+from retry_release import ALPINE_PENDING
 from security import download_database, enforce_security, pull_platforms, scan_platforms, vulnerability_notes
 
 
@@ -47,9 +48,10 @@ def pinned(repository, tag):
     return f"{repository}@{match[1]}"
 
 
-def fingerprint(builder, runtime, major, platforms, dependency_update, license_mode, caddyfile):
+def fingerprint(builder, runtime, major, platforms, dependency_update, license_mode, caddyfile, packages):
     parameters = {"builder": builder, "runtime": runtime, "major": major,
-                  "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode}
+                  "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode,
+                  "runtime_packages": packages}
     files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), CORE_JSON_NOTICE, caddyfile]
     files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py", "security.py", "retry_release.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
@@ -57,6 +59,36 @@ def fingerprint(builder, runtime, major, platforms, dependency_update, license_m
     state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
     state["parameters"] = parameters
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def platform_inventory(directory, platform, count):
+    return directory / platform.replace("/", "_") if count > 1 else directory
+
+
+def installed_packages(path):
+    return sorted(read_apks(path), key=lambda package: package["name"])
+
+
+def resolve_runtime_packages(runtime, platforms):
+    directory = WORK / "package-inventory"
+    command("docker", "buildx", "build", "--platform", ",".join(platforms),
+            "--target", "package-inventory", "--no-cache-filter", "package-probe",
+            "--build-arg", f"RUNTIME_IMAGE={runtime}", "--build-arg", f"BUILDER_IMAGE={runtime}",
+            "--output", f"type=local,dest={directory}", "--provenance=false", ".")
+    upgrades, packages = [], {}
+    for platform in platforms:
+        inventory = platform_inventory(directory, platform, len(platforms))
+        before = installed_packages(inventory / "stock-apk-installed")
+        after = installed_packages(inventory / "apk-installed")
+        packages[platform] = after
+        if before != after:
+            upgrades.append(platform)
+        previous = {pkg["name"]: pkg["version"] for pkg in before}
+        updated = [f"{pkg['name']} {pkg['version']}" for pkg in after
+                   if previous.get(pkg["name"]) != pkg["version"]]
+        description = ", ".join(updated) or "all installed Alpine packages are current"
+        summary(f"- `{platform}` runtime packages: {description}.")
+    return upgrades, packages
 
 
 def load_layout(archive):
@@ -206,9 +238,11 @@ def main(mode, major):
                 "--entrypoint", "sh", builder, "/resolve.sh", version, settings["dependency_update"],
                 ",".join(selected_platforms))
         caddyfile = override("tests/Caddyfile", major, "")
+        upgrades, packages = resolve_runtime_packages(runtime, selected_platforms)
         signature = fingerprint(builder, runtime, major, selected_platforms,
-                                settings["dependency_update"], license_mode, caddyfile)
-        state = {"builder": builder, "runtime": runtime, "version": version, "fingerprint": signature}
+                                settings["dependency_update"], license_mode, caddyfile, packages)
+        state = {"builder": builder, "runtime": runtime, "version": version, "fingerprint": signature,
+                 "apk_upgrade_platforms": upgrades, "runtime_packages": packages}
         (WORK / "state.json").write_text(json.dumps(state))
         registry = Registry(write=True)
         previous = registry.manifest(str(major), missing_ok=True)
@@ -219,8 +253,6 @@ def main(mode, major):
         build = not unchanged or os.environ.get("FORCE") == "true"
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"build={str(build).lower()}", file=out)
-            emulated = sorted({p.split("/")[1] for p in selected_platforms} - {"amd64"})
-            print(f"qemu_platforms={','.join(emulated)}", file=out)
         summary(f"### Caddy {version}\n\nLicense mode: `{license_mode}`. Fingerprint `{signature}`. "
                 + (f"Building and testing {', '.join(selected_platforms)}." if build
                    else "Matches the published build."))
@@ -242,6 +274,7 @@ def main(mode, major):
     archive = WORK / "image.tar"
     metadata = {
         "BUILDER_IMAGE": state["builder"], "RUNTIME_IMAGE": state["runtime"],
+        "APK_UPGRADE_PLATFORMS": ",".join(state["apk_upgrade_platforms"]),
         "VERSION": version, "IMAGE_VERSION": immutable, "FINGERPRINT": state["fingerprint"], "BUILD_ID": build_id,
         "SOURCE_URL": f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}",
         "REVISION": os.environ["REVISION"], "SOURCE_ARTIFACT": source_reference,
@@ -252,6 +285,12 @@ def main(mode, major):
     command("docker", "buildx", "build", "--platform", platform_list, "--target", "binary-inventory",
             "--output", f"type=local,dest={WORK / 'binary-inventory'}",
             "--provenance=false", *build_args, ".")
+    for platform in selected_platforms:
+        inventory = platform_inventory(WORK / "binary-inventory", platform, len(selected_platforms))
+        if installed_packages(inventory / "apk-installed") != state["runtime_packages"][platform]:
+            print(ALPINE_PENDING, flush=True)
+            raise ValueError(f"{platform}: Alpine packages changed between resolution and build")
+
     summary("Collecting exact sources and upstream notices.")
     if license_mode == "report":
         summary("Report mode: redistribution review is disabled. The package owner is responsible "
