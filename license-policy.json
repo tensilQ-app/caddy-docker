@@ -18,7 +18,7 @@
   "alpine:openssl": ["5a1bed4608595b582bded9ca66117183988e6000eafbb26a0fe650ce191a856c"],
   "alpine:pax-utils": ["67449f62b22ebcf929617eb1192826c04eecc619a1c1ef39e79e5265f5cd31e1"],
   "alpine:zlib": ["c565ff4d93374ee01dce6a83a7dfd33217fac379c70b7328fadc02b0e681374b"],
-  "alpine:zstd": ["26657df6490a982f363b27b9cb7af1f1e6d6e507503f18d92c281ceadb15ec13"],
+  "alpine:zstd": ["26657df6490a982f363b27b9cb7af1f1e6d6e507503f18d92c281ceadb15ec13", "3bb5d0fb0882b799be632ab0f42b25bb848c747c8529a2c58931b8030b012bde"],
   "go-toolchain": ["ed71e45eeebbeaf24f17e8becc6e3ebb01f8115d7d9c8366329b721fa4c67def"],
   "go:cel.dev/cel-go": ["fb18ba91c2ebae9db2fa45105ccf5edc95c01179d40654201ed2ed9008f2ae07"],
   "go:cel.dev/expr": ["2c6a24614e3dc92cc66992a35909af54349e1690abb5eb95179c9134a8267f34"],
