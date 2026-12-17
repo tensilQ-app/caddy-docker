@@ -21,7 +21,20 @@ RUN --mount=type=cache,target=/go/pkg/mod \
 FROM ${RUNTIME_IMAGE} AS stock
 
 FROM stock AS runtime
-RUN apk add --no-cache --upgrade 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'
+RUN --mount=type=bind,from=builder,source=/out/caddy,target=/tmp/caddy-binary \
+    set -eu; \
+    set --; \
+    for requirement in 'libcrypto3>=3.5.10-r0' 'libssl3>=3.5.10-r0'; do \
+        package="${requirement%%>=*}"; \
+        minimum="${requirement#*>=}"; \
+        installed="$(awk -v package="$package" '/^P:/ { name = substr($0, 3) } /^V:/ && name == package { print substr($0, 3); exit }' /lib/apk/db/installed)"; \
+        if [ -z "$installed" ] || [ "$(apk version -t "$installed" "$minimum")" = "<" ]; then \
+            set -- "$@" "$requirement"; \
+        fi; \
+    done; \
+    if [ "$#" -gt 0 ]; then apk add --no-cache --upgrade "$@"; fi; \
+    install -m 0755 /tmp/caddy-binary /usr/bin/caddy; \
+    setcap cap_net_bind_service=+p /usr/bin/caddy
 
 FROM scratch AS binary-inventory
 COPY --from=builder /out/binary-modules.txt /binary-modules.txt
@@ -56,8 +69,5 @@ LABEL org.opencontainers.image.title="Caddy Custom" \
       io.github.caddy-custom.builder="${BUILDER_IMAGE}" \
       io.github.caddy-custom.fingerprint="${FINGERPRINT}" \
       io.github.caddy-custom.build-id="${BUILD_ID}"
-RUN --mount=type=bind,from=builder,source=/out/caddy,target=/tmp/caddy-binary \
-    install -m 0755 /tmp/caddy-binary /usr/bin/caddy && \
-    setcap cap_net_bind_service=+p /usr/bin/caddy
 COPY --from=builder /out/binary-modules.txt /usr/share/caddy-custom/binary-modules.txt
 COPY .build/info/ /usr/share/caddy-custom/
