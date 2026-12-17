@@ -25,8 +25,7 @@ def public_platforms(index, platform_name):
             if (item.get("platform") or {}).get("os") == "linux"}
 
 
-def read_previous(command, registry, major, platform_name, directory):
-    previous = registry.manifest(str(major), missing_ok=True)
+def read_previous(command, registry, previous, platform_name, directory):
     if not previous:
         return None
     digest, index = previous

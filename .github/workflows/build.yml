@@ -14,6 +14,7 @@ on:
       - 'scripts/resolve.sh'
       - 'scripts/registry.py'
       - 'scripts/release_notes.py'
+      - 'scripts/security.py'
       - 'scripts/license_bundle.py'
       - 'LICENSE'
       - 'license-policy.json'
@@ -100,6 +101,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/build.py publish "$MAJOR"
+      - name: Preserve Trivy reports
+        if: always() && steps.prepare.outputs.build == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-trivy-${{ matrix.major }}
+          path: .build/security/*.json
+          include-hidden-files: true
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Record failure
         if: failure()
         run: echo 'The run failed. Check the failing step before re-running.' >> "$GITHUB_STEP_SUMMARY"

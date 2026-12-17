@@ -13,7 +13,10 @@ from pathlib import Path
 from config import config, override, platforms, plugins
 from license_bundle import CORE_JSON_NOTICE, SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
-from release_notes import IMAGE_VERSION, prune_releases, publish_release, read_previous, release_body
+from release_notes import IMAGE_VERSION, prune_releases, public_platforms, publish_release, read_previous, release_body
+
+
+from security import download_database, pull_platforms, scan_platforms, vulnerability_notes
 
 
 WORK = Path(".build")
@@ -48,7 +51,7 @@ def fingerprint(builder, runtime, major, platforms, dependency_update, license_m
     parameters = {"builder": builder, "runtime": runtime, "major": major,
                   "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode}
     files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), CORE_JSON_NOTICE, caddyfile]
-    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py")]
+    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py", "security.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
     files += sorted((WORK / "source").glob("*.go"))
     state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
@@ -134,7 +137,7 @@ def smoke(layout, index, platform, version, image_version, caddyfile, notices_di
             response = subprocess.run(["curl", "-fsS", "--max-time", "2", f"http://{address}/healthz"],
                                       capture_output=True, text=True)
             if response.returncode == 0 and response.stdout == "caddy-custom-ok":
-                return
+                return image
             time.sleep(1)
         command("docker", "logs", container)
         raise ValueError(f"{platform}: smoke endpoint did not return caddy-custom-ok")
@@ -267,17 +270,30 @@ def main(mode, major):
         raise ValueError("Exported OCI index is missing its fingerprint")
     if index.get("annotations", {}).get(SOURCE_ARTIFACT) != source_reference:
         raise ValueError("Exported OCI index is missing its source bundle reference")
+    candidate_images = {}
     for platform in selected_platforms:
-        smoke(layout, index, platform, version, immutable, override("tests/Caddyfile", major, ""), notices_digest)
+        candidate_images[platform] = smoke(layout, index, platform, version, immutable,
+                                           override("tests/Caddyfile", major, ""), notices_digest)
         summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
+    download_database(command)
+    candidate_findings = scan_platforms(command, candidate_images, "candidate", gate=True)
+
+    previous_manifest = registry.manifest(str(major), missing_ok=True)
+    previous_findings = {}
+    if previous_manifest:
+        comparable = {platform: digest for platform, digest in public_platforms(previous_manifest[1], platform_name).items()
+                      if platform in candidate_images}
+        previous_images = pull_platforms(command, registry.image, comparable)
+        previous_findings = scan_platforms(command, previous_images, "previous")
 
     verify_branch()
     if registry.manifest(immutable, missing_ok=True):
         raise ValueError(f"Immutable tag already exists: {immutable}")
-    previous = read_previous(command, registry, major, platform_name, WORK / "previous")
+    previous = read_previous(command, registry, previous_manifest, platform_name, WORK / "previous")
     notes = WORK / "release-notes.md"
     notes.write_text(release_body(metadata["SOURCE_URL"], f"{registry.image}:{immutable}", WORK / "info",
-                                  metadata, selected_platforms, previous))
+                                  metadata, selected_platforms, previous)
+                     + "\n".join(vulnerability_notes(previous_findings, candidate_findings)) + "\n")
     source_digest = publish_bundle(registry, source_tag, bundle)
     summary(f"- Source and notices: `{source_reference}` (`{source_digest}`).")
     verify_branch()

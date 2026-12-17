@@ -51,9 +51,13 @@ The build runs daily at 19:18 UTC, on pushes to the default branch that change b
 
 Standard GitHub-hosted runners are free for public repositories and use the plan allowance for private repositories. Host and package limits are documented in the links below.
 
+## Vulnerability scanning
+
+Each release candidate is scanned with Trivy on every built platform. A fixable HIGH or CRITICAL finding blocks publication. The scheduled security workflow scans the published major tags daily and keeps JSON reports for seven days. [Published image scan](.github/workflows/security.yml)
+
 ## Release notes
 
-Each newly published build has a GitHub release with the same identifier as its immutable image tag. The notes compare the build with the image previously published under its major tag, covering changes to Caddy, Go, xcaddy, the base images, plugins, resolved Go module versions, and bundled notices. Arcane uses the image version label to find these notes. Keep using the major image tag in Compose.
+Each newly published build has a GitHub release with the same identifier as its immutable image tag. The notes compare the build with the image previously published under its major tag, covering changes to Caddy, Go, xcaddy, the base images, plugins, resolved Go module versions, and bundled notices. The vulnerability section lists findings present in the previous published image and absent from the new one on comparable architectures. Both images are scanned with the same Trivy database snapshot. Arcane uses the image version label to find these notes. Keep using the major image tag in Compose.
 
 The workflow keeps the newest managed GitHub release per Caddy major. It leaves unrelated releases, Git tags, and GHCR image retention alone.
 
