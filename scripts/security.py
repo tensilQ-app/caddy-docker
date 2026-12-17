@@ -101,9 +101,13 @@ def pull_platforms(command, image, platforms):
 
 
 def vulnerability_notes(previous, current):
-    if any(previous[platform] - current[platform] for platform in previous.keys() & current.keys()):
-        return ["", "## Security maintenance", "", "This build includes security updates."]
-    return []
+    comparable = previous.keys() & current.keys()
+    before = {identifier for platform in comparable for _, _, identifier in previous[platform]}
+    remaining = {identifier for findings in current.values() for _, _, identifier in findings}
+    resolved = sorted(before - remaining)
+    if not resolved:
+        return []
+    return ["", "## Resolved vulnerabilities", "", *(f"- `{identifier}`" for identifier in resolved)]
 
 
 def scan_published():

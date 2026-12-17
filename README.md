@@ -59,7 +59,7 @@ The build also checks hourly for retryable failures. It can make two automatic a
 
 ## Release notes
 
-Each newly published build has a GitHub release with the same identifier as its immutable image tag. The notes compare the build with the image previously published under its major tag, covering changes to Caddy, Go, xcaddy, the base images, plugins, resolved Go module versions, and bundled notices. Public release notes summarize security maintenance when the comparison detects removed findings. Both images are scanned with the same Trivy database snapshot. Arcane uses the image version label to find these notes. Keep using the major image tag in Compose.
+Each newly published build has a GitHub release with the same identifier as its immutable image tag. The notes compare the build with the image previously published under its major tag, covering changes to Caddy, Go, xcaddy, the base images, plugins, resolved Go module versions, and bundled notices. Public release notes list vulnerability IDs detected in the previous build and absent from every scanned platform in the new build. Both images are scanned with the same Trivy database snapshot. Arcane uses the image version label to find these notes. Keep using the major image tag in Compose.
 
 The workflow keeps the newest managed GitHub release per Caddy major. It leaves unrelated releases, Git tags, and GHCR image retention alone.
 
