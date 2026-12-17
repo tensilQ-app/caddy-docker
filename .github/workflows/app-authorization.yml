@@ -1,0 +1,74 @@
+name: Caddy GitHub App authorization
+
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/app-authorization.yml']
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  authorize:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      TARGET: ${{ github.repository }}
+    steps:
+      - name: Check GitHub App settings
+        env:
+          APP_ID: ${{ vars.APP_ID }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APP_ID" ]]; then
+            echo '::error::Grant this repository access to the organization Actions variable APP_ID.'
+            exit 1
+          fi
+          if [[ -z "$APP_PRIVATE_KEY" ]]; then
+            echo '::error::Grant this repository access to the organization Actions secret APP_PRIVATE_KEY.'
+            exit 1
+          fi
+
+      - name: Get Caddy installation token
+        id: app
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          permission-contents: write
+
+      - name: Resolve bot identity and verify repository scope
+        id: bot
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+        run: |
+          set -euo pipefail
+          scoped=$(gh api --paginate /installation/repositories --jq '.repositories[].full_name')
+          test "${scoped,,}" = "${TARGET,,}"
+          profile=$(gh api "/users/${APP_SLUG}%5Bbot%5D")
+          login=$(jq -er 'select(.type == "Bot") | .login' <<< "$profile")
+          id=$(jq -er '.id | select(type == "number" and . > 0)' <<< "$profile")
+          test "$login" = "${APP_SLUG}[bot]"
+          printf 'login=%s\nemail=%s+%s@users.noreply.github.com\n' "$login" "$id" "$login" >> "$GITHUB_OUTPUT"
+
+      - name: Verify Git commit identity and push access
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          BOT_LOGIN: ${{ steps.bot.outputs.login }}
+          BOT_EMAIL: ${{ steps.bot.outputs.email }}
+        run: |
+          set -euo pipefail
+          gh auth setup-git --hostname github.com
+          git clone --depth 1 "https://github.com/$TARGET.git" caddy
+          git -C caddy config user.name "$BOT_LOGIN"
+          git -C caddy config user.email "$BOT_EMAIL"
+          git -C caddy commit --allow-empty -m "Verify Caddy GitHub App commit identity"
+          actual=$(git -C caddy show -s --format='%an <%ae>%n%cn <%ce>')
+          expected=$(printf '%s <%s>\n%s <%s>' "$BOT_LOGIN" "$BOT_EMAIL" "$BOT_LOGIN" "$BOT_EMAIL")
+          test "$actual" = "$expected"
+          git -C caddy push --dry-run origin "HEAD:refs/heads/app-identity-check-${GITHUB_RUN_ID}"
+          printf 'Repository: %s\nBot: %s <%s>\nAuthenticated push dry run passed.\n' \
+            "$TARGET" "$BOT_LOGIN" "$BOT_EMAIL" | tee -a "$GITHUB_STEP_SUMMARY"
