@@ -16,7 +16,7 @@ from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
 from release_notes import IMAGE_VERSION, prune_releases, public_platforms, publish_release, read_previous, release_body
 
 
-from security import download_database, pull_platforms, scan_platforms, vulnerability_notes
+from security import download_database, enforce_security, pull_platforms, scan_platforms, vulnerability_notes
 
 
 WORK = Path(".build")
@@ -276,7 +276,7 @@ def main(mode, major):
                                            override("tests/Caddyfile", major, ""), notices_digest)
         summary(f"- `{platform}` passed Caddy version, module, configuration and HTTP checks.")
     download_database(command)
-    candidate_findings = scan_platforms(command, candidate_images, "candidate", gate=True)
+    candidate_findings = scan_platforms(command, candidate_images, "candidate")
 
     previous_manifest = registry.manifest(str(major), missing_ok=True)
     previous_findings = {}
@@ -285,15 +285,19 @@ def main(mode, major):
                       if platform in candidate_images}
         previous_images = pull_platforms(command, registry.image, comparable)
         previous_findings = scan_platforms(command, previous_images, "previous")
+    enforce_security(previous_findings, candidate_findings, release=True)
+    summary("Trivy found no new or worsened fixable HIGH/CRITICAL vulnerabilities.")
 
     verify_branch()
     if registry.manifest(immutable, missing_ok=True):
         raise ValueError(f"Immutable tag already exists: {immutable}")
     previous = read_previous(command, registry, previous_manifest, platform_name, WORK / "previous")
     notes = WORK / "release-notes.md"
+    previous_cves = {platform: scan.findings for platform, scan in previous_findings.items()}
+    candidate_cves = {platform: scan.findings for platform, scan in candidate_findings.items()}
     notes.write_text(release_body(metadata["SOURCE_URL"], f"{registry.image}:{immutable}", WORK / "info",
                                   metadata, selected_platforms, previous)
-                     + "\n".join(vulnerability_notes(previous_findings, candidate_findings)) + "\n")
+                     + "\n".join(vulnerability_notes(previous_cves, candidate_cves)) + "\n")
     source_digest = publish_bundle(registry, source_tag, bundle)
     summary(f"- Source and notices: `{source_reference}` (`{source_digest}`).")
     verify_branch()

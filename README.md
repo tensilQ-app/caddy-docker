@@ -53,7 +53,7 @@ Standard GitHub-hosted runners are free for public repositories and use the plan
 
 ## Vulnerability scanning
 
-Each release candidate is scanned with Trivy on every built platform. A fixable HIGH or CRITICAL finding blocks publication. The scheduled security workflow scans the published major tags daily and keeps JSON reports for seven days. [Published image scan](.github/workflows/security.yml)
+Each release candidate is scanned with Trivy on every built platform. A fixable HIGH or CRITICAL finding blocks publication when it is new or has become more severe relative to the previous published image on that architecture. The first build of a platform must have no fixable HIGH or CRITICAL findings. Trivy compares both images with the same database snapshot. The scheduled security workflow scans the published major tags daily and keeps JSON reports for seven days. [Published image scan](.github/workflows/security.yml)
 
 The build also checks hourly for retryable failures. It can make two automatic attempts within 24 hours, at least two hours apart. Temporary network or registry failures and release gates waiting for fixed Alpine packages qualify. Every attempt runs the full build and security checks.
 

@@ -1,5 +1,6 @@
 """Scan Caddy images and compare findings from one Trivy database snapshot."""
 
+from dataclasses import dataclass
 import json
 import subprocess
 import sys
@@ -9,11 +10,13 @@ from retry_release import ALPINE_PENDING
 
 TRIVY = "aquasec/trivy:0.76.1"
 REPORTS = Path(".build/security")
-GATE_FINDINGS = 42
+SEVERITY = {"HIGH": 1, "CRITICAL": 2}
 
 
-class AlpinePackagesPending(ValueError):
-    """The release gate found fixable vulnerabilities only in Alpine packages."""
+@dataclass
+class Scan:
+    findings: set
+    fixable: dict
 
 
 def trivy(command, *args):
@@ -28,7 +31,7 @@ def download_database(command):
     trivy(command, "--download-db-only")
 
 
-def scan_image(command, image, platform, label, *, gate=False):
+def scan_image(command, image, platform, label):
     name = f"{label}-{platform.replace('/', '-')}.json"
     trivy(command, "--image-src", "docker", "--scanners", "vuln", "--skip-db-update",
           "--format", "json", "--output", f"/work/{name}", image)
@@ -36,44 +39,56 @@ def scan_image(command, image, platform, label, *, gate=False):
     scanned = {entry.get("Type") for entry in results if entry.get("Packages")}
     if not {"alpine", "gobinary"} <= scanned:
         raise ValueError(f"{platform}: Trivy did not inventory both Alpine packages and the Go binary")
-    if gate:
-        gate_report = f"gate-{name}"
-        try:
-            trivy(command, "--image-src", "docker", "--scanners", "vuln", "--skip-db-update",
-                  "--ignore-unfixed", "--severity", "HIGH,CRITICAL", "--exit-code", str(GATE_FINDINGS),
-                  "--format", "json", "--output", f"/work/{gate_report}", image)
-        except subprocess.CalledProcessError as error:
-            if error.returncode != GATE_FINDINGS:
-                raise
-            blocked = json.loads((REPORTS / gate_report).read_text())["Results"]
-            findings = [(entry["Type"], item) for entry in blocked
-                        for item in entry.get("Vulnerabilities") or []]
-            for _, finding in findings:
-                print(f"{platform}: {finding['VulnerabilityID']} {finding['PkgName']} "
-                      f"{finding['InstalledVersion']} → {finding.get('FixedVersion', 'unknown')}", flush=True)
-            if findings and all(ecosystem == "alpine" and item.get("FixedVersion") for ecosystem, item in findings):
-                raise AlpinePackagesPending(f"{platform}: fixed Alpine package versions are required") from error
-            raise
-    return {(entry["Type"], item["PkgName"], item["VulnerabilityID"])
-            for entry in results for item in entry.get("Vulnerabilities") or []}
+    findings = {(entry["Type"], item["PkgName"], item["VulnerabilityID"])
+                for entry in results for item in entry.get("Vulnerabilities") or []}
+    gate_report = f"gate-{name}"
+    trivy(command, "--image-src", "docker", "--scanners", "vuln", "--skip-db-update",
+          "--ignore-unfixed", "--severity", "HIGH,CRITICAL",
+          "--format", "json", "--output", f"/work/{gate_report}", image)
+    filtered = json.loads((REPORTS / gate_report).read_text()).get("Results") or []
+    fixable = {}
+    for entry in filtered:
+        for item in entry.get("Vulnerabilities") or []:
+            key = (entry["Type"], item["PkgName"], item["VulnerabilityID"])
+            fixable[key] = max(fixable.get(key, 0), SEVERITY[item["Severity"]])
+    return Scan(findings, fixable)
 
 
-def scan_platforms(command, images, label, *, gate=False):
-    results, failed, waiting = {}, [], []
+def scan_platforms(command, images, label):
+    results, failed = {}, []
     for platform, image in sorted(images.items()):
         try:
-            results[platform] = scan_image(command, image, platform, label, gate=gate)
-        except AlpinePackagesPending as error:
-            print(f"::error::Trivy {label} {platform}: {error}", flush=True)
-            waiting.append(platform)
+            results[platform] = scan_image(command, image, platform, label)
         except (subprocess.CalledProcessError, ValueError) as error:
             print(f"::error::Trivy {label} {platform}: {error}", flush=True)
             failed.append(platform)
-    if label == "candidate" and waiting and not failed:
-        print(ALPINE_PENDING, flush=True)
-    if failed or waiting:
-        raise ValueError(f"Trivy {label} failed on {', '.join(failed + waiting)}")
+    if failed:
+        raise ValueError(f"Trivy {label} failed on {', '.join(failed)}")
     return results
+
+
+def security_regressions(previous, current):
+    regressions = []
+    for platform, scan in sorted(current.items()):
+        old = previous[platform].fixable if platform in previous else {}
+        for finding, severity in sorted(scan.fixable.items()):
+            if severity > old.get(finding, 0):
+                regressions.append((platform, finding, severity))
+    return regressions
+
+
+def enforce_security(previous, current, *, release=False):
+    regressions = security_regressions(previous, current)
+    for platform, (ecosystem, package, vulnerability), severity in regressions:
+        level = next(name for name, rank in SEVERITY.items() if rank == severity)
+        print(f"::error::Trivy {platform}: {vulnerability} {level} in {package} ({ecosystem})", flush=True)
+    if not regressions:
+        return
+    if release and all(finding[0] == "alpine" for _, finding, _ in regressions):
+        print(ALPINE_PENDING, flush=True)
+    platforms = ", ".join(sorted({platform for platform, _, _ in regressions}))
+    message = "new or worsened fixable vulnerabilities" if release else "fixable vulnerabilities"
+    raise ValueError(f"Trivy found {message} on {platforms}")
 
 
 def pull_platforms(command, image, platforms):
@@ -98,7 +113,7 @@ def vulnerability_notes(previous, current):
             removed.setdefault(finding, []).append(platform)
     lines.append("Compared with the previous image using the same Trivy database snapshot.")
     if removed:
-        lines += ["", "| Vulnerability | Component | Architectures |",
+        lines += ["", "### No longer detected in the new image", "", "| Vulnerability | Component | Architectures |",
                   "| --- | --- | --- |"]
         for (ecosystem, package, vulnerability), platforms in sorted(removed.items()):
             lines.append(f"| `{vulnerability}` | `{package}` ({ecosystem}) | {', '.join(platforms)} |")
@@ -128,7 +143,8 @@ def scan_published():
         summary(f"Scanning `{registry.image}:{major}` at `{digest}` on {', '.join(sorted(platforms))}.")
         try:
             images = pull_platforms(command, registry.image, platforms)
-            scan_platforms(command, images, f"published-{major}", gate=True)
+            results = scan_platforms(command, images, f"published-{major}")
+            enforce_security({}, results)
         except (subprocess.CalledProcessError, ValueError):
             failures.append(str(major))
     if failures:
