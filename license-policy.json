@@ -110,7 +110,7 @@
   "go:github.com/googleapis/gax-go/v2": ["9a7a5aa101c0ecd027948398a4d0c653c2f8c3a03bc1f085a2032b8f8b61eb5b"],
   "go:github.com/grpc-ecosystem/grpc-gateway/v2": ["b794c76c98f9e89991e2a360c5a4300c794639f8d3dc613f7752b6b388108e92"],
   "go:github.com/hslatman/caddy-crowdsec-bouncer": ["8bb472bf9c2345d2afe3146ce7acb5bc3bb15a2fa01b8083dd289cbf7b2ee1a5"],
-  "go:github.com/hslatman/ipstore": ["5cc4e61b3ec1aa806a6ffee211f68f1321db92c04323fde9f50d74dcfc468dcb"],
+  "go:github.com/hslatman/ipstore": ["5cc4e61b3ec1aa806a6ffee211f68f1321db92c04323fde9f50d74dcfc468dcb", "8bb472bf9c2345d2afe3146ce7acb5bc3bb15a2fa01b8083dd289cbf7b2ee1a5"],
   "go:github.com/huandu/xstrings": ["02f544469c4143730c197dcad371ba1928101b72159dff82595403cf6f85523b"],
   "go:github.com/jackc/pgpassfile": ["85449fbd4bdada51d026f6111a6230852c57420261b6b166a79c1cdcce8ffca0"],
   "go:github.com/jackc/pgservicefile": ["e6fe00d38a3999fe3b34e2aeb7f0bbe0949069dd4e1701227c41c3039ce7d8b2"],
