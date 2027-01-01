@@ -34,7 +34,7 @@ class FingerprintTests(unittest.TestCase):
         self.old = {name: hashlib.sha256(Path(name).read_bytes()).hexdigest() for name in self.files}
         self.old["parameters"] = self.state()["parameters"]
         self.old_fingerprint = hashlib.sha256(json.dumps(self.old, sort_keys=True).encode()).hexdigest()
-        replaced = ["scripts/build.py", ".github/workflows/build.yml", "scripts/license_bundle.py"]
+        replaced = ["scripts/build.py", ".github/workflows/build.yml", "scripts/license_bundle.py", "scripts/security.py"]
         for name in replaced:
             self.write(name, "migration only\n")
         new = self.state()
@@ -73,7 +73,7 @@ class FingerprintTests(unittest.TestCase):
                     self.write(name, before)
 
     def test_future_build_or_workflow_edits_disable_migration(self):
-        for name in ("scripts/build.py", ".github/workflows/build.yml", "scripts/license_bundle.py"):
+        for name in ("scripts/build.py", ".github/workflows/build.yml", "scripts/license_bundle.py", "scripts/security.py"):
             with self.subTest(name=name):
                 before = Path(name).read_text()
                 try:

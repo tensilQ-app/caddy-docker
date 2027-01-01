@@ -13,11 +13,11 @@ from pathlib import Path
 from config import config, override, platforms, plugins
 from license_bundle import CORE_JSON_NOTICE, SOURCE_ARTIFACT, create_bundle, file_hash, publish_bundle, read_apks
 from registry import FINGERPRINT, INDEX_TYPES, Registry, digest
-from release_notes import IMAGE_VERSION, prune_releases, public_platforms, publish_release, read_previous, release_body
+from release_notes import IMAGE_VERSION, prune_releases, public_platforms, publish_release, read_previous, release_body, vulnerability_notes
 
 
 from retry_release import ALPINE_PENDING
-from security import download_database, enforce_security, pull_platforms, scan_platforms, vulnerability_notes
+from security import download_database, enforce_security, pull_platforms, scan_platforms
 
 
 WORK = Path(".build")

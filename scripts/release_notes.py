@@ -71,23 +71,43 @@ def changes(before, after):
             for name in sorted(before.keys() | after.keys()) if before.get(name) != after.get(name)]
 
 
+def runtime_packages(directory, platform):
+    """Read the audited final runtime APK inventory, not the inherited stock layers."""
+    tag = platform.removeprefix("linux/").replace("/", "-")
+    with tarfile.open(directory / "notices.tar.gz", "r:gz") as archive:
+        try:
+            member = archive.getmember(f"notices/inventory/{tag}/apk-installed")
+        except KeyError:
+            return None  # Older releases may not have comparable evidence.
+        if not member.isfile():
+            raise ValueError(f"Invalid APK inventory for {platform}")
+        records = archive.extractfile(member).read().decode().strip().split("\n\n")
+    packages = {}
+    for record in records:
+        fields = {line[0]: line[2:] for line in record.splitlines()
+                  if len(line) > 1 and line[1] == ":"}
+        if not fields.get("P") or not fields.get("V") or fields["P"] in packages:
+            raise ValueError(f"Invalid APK package identity for {platform}")
+        packages[fields["P"]] = fields["V"]
+    return packages
+
+
 def release_body(repository, image, current, metadata, platforms, previous):
     details = [f"Image: `{image}`", f"Caddy: `{metadata['VERSION']}`",
                "Platforms: " + ", ".join(f"`{platform}`" for platform in sorted(platforms)),
                f"Source and notices: `{metadata['SOURCE_ARTIFACT']}`"]
     lines = [RELEASE_MARKER, "", "## Image", "", *(f"- {line}" for line in details)]
     if not previous:
-        return "\n".join([*lines, "", "This is the first published build for this major."]) + "\n"
+        return "\n".join(lines) + "\n"
 
     old, labels, old_platforms, previous_image = previous
-    lines += ["", "## Changes", "", f"Compared with `{previous_image}`.", ""]
     before = {
-        "Caddy": labels.get(CADDY_VERSION) or labels.get(IMAGE_VERSION, "unknown"),
+        "Caddy": labels.get(CADDY_VERSION) or labels.get(IMAGE_VERSION),
         "Go": (old / "go-version.txt").read_text().strip(),
         "xcaddy": (old / "xcaddy-version.txt").read_text().strip(),
-        "Builder base": labels.get(BUILDER, "unknown"),
-        "Runtime base": labels.get(RUNTIME, "unknown"),
-        "Platforms": ", ".join(old_platforms),
+        "Builder base": labels.get(BUILDER),
+        "Runtime base": labels.get(RUNTIME),
+        "Platforms": ", ".join(sorted(old_platforms)),
     }
     after = {
         "Caddy": metadata["VERSION"],
@@ -97,25 +117,40 @@ def release_body(repository, image, current, metadata, platforms, previous):
         "Runtime base": metadata["RUNTIME_IMAGE"],
         "Platforms": ", ".join(sorted(platforms)),
     }
-    inputs = changes(before, after)
-    old_revision, new_revision = labels.get(REVISION, ""), metadata["REVISION"]
-    if old_revision != new_revision:
-        if re.fullmatch(r"[0-9a-f]{40}", old_revision):
-            inputs.append(f"- [Build repository changes]({repository}/compare/{old_revision}...{new_revision})")
-        else:
-            inputs.append(f"- [Build repository revision]({repository}/commit/{new_revision})")
+    # A revision alone is not evidence of an image change. Missing old labels
+    # are likewise not evidence that an input was added.
+    before = {k: v for k, v in before.items() if v and v != "unknown"}
+    inputs = changes(before, {k: after[k] for k in before})
     if legal_material(old) != legal_material(current):
         inputs.append("- Bundled license and notice files changed. See the source and notices reference above.")
     plugins = changes(pins(old), pins(current))
     modules = changes(dependencies(old), dependencies(current))
     if not modules and (old / "go-graph.txt").read_bytes() != (current / "go-graph.txt").read_bytes():
         inputs.append("- The resolved Go dependency graph changed with the same selected module versions.")
-    for title, entries in (("Build inputs", inputs), ("Caddy plugins", plugins), ("Go module versions", modules)):
-        if entries:
-            lines += [f"### {title}", "", *entries, ""]
-    if not (inputs or plugins or modules):
-        lines += ["No changes to the compared build inputs. This is a rebuild."]
-    return "\n".join(lines).rstrip() + "\n"
+    apk_changes = []
+    for platform in sorted(set(old_platforms) & set(platforms)):
+        old_apks, new_apks = runtime_packages(old, platform), runtime_packages(current, platform)
+        if old_apks is not None and new_apks is not None:
+            apk_changes.extend(f"- `{platform}` {entry[2:]}" for entry in changes(old_apks, new_apks))
+    sections = [(title, entries) for title, entries in (
+        ("Build inputs", inputs), ("Caddy plugins", plugins),
+        ("Go module versions", modules), ("Alpine runtime package versions", apk_changes)) if entries]
+    if sections:
+        lines += ["", "## Changes", "", f"Compared with `{previous_image}`."]
+        for title, entries in sections:
+            lines += ["", f"### {title}", "", *entries]
+    return "\n".join(lines) + "\n"
+
+
+def vulnerability_notes(previous, current):
+    comparable = previous.keys() & current.keys()
+    before = {identifier for platform in comparable for _, _, identifier in previous[platform]}
+    remaining = {identifier for findings in current.values() for _, _, identifier in findings}
+    resolved = sorted(identifier for identifier in before - remaining
+                      if re.fullmatch(r"CVE-[0-9]{4}-[0-9]{4,}", identifier))
+    if not resolved:
+        return []
+    return ["", "## Resolved CVEs", "", *(f"- `{identifier}`" for identifier in resolved)]
 
 
 def publish_release(command, tag, notes, latest):

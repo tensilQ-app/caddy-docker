@@ -8,12 +8,16 @@
       "before": "19255af6139c66e1b97ac5178ee265688369ce2ecc62a172d6f4ca71e1a30bb0"
     },
     "scripts/build.py": {
-      "after": "0daf811971d0458a97435b6bcedb7227bc295012e73b48be4c813068d2393289",
+      "after": "2e455043c5b99ed797b5e65ced194a7e17acd294ed3b6e0ccea83dbc13c34e38",
       "before": "9c5ac672aae1d6c395080835d8d286d7a6fb6ad612152825991c3191cc0c331b"
     },
     "scripts/license_bundle.py": {
       "after": "31c68896f2aa6deafeecb117ab90d6c52b8986e858a410e60bcf4a19907cd5bc",
       "before": "378f9c6270762e4e630c9311276f769050b8a71af1acca80460e4e44a16f3d2e"
+    },
+    "scripts/security.py": {
+      "after": "085a20a6d7a3af778a3c979d28a8da195b050726e98567b4385c3cb09464ca7d",
+      "before": "e718f0a7239c5ebed8a99cf0121dae06b00ea51ae8ae09a6a287beb87c12d417"
     }
   }
 }
