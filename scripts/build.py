@@ -48,17 +48,49 @@ def pinned(repository, tag):
     return f"{repository}@{match[1]}"
 
 
-def fingerprint(builder, runtime, major, platforms, dependency_update, license_mode, caddyfile, packages):
+def fingerprint_state(builder, runtime, major, platforms, dependency_update, license_mode, caddyfile, packages):
     parameters = {"builder": builder, "runtime": runtime, "major": major,
                   "platforms": platforms, "dependency_update": dependency_update, "license_mode": license_mode,
                   "runtime_packages": packages}
     files = [Path("Dockerfile"), Path(".dockerignore"), Path(".github/workflows/build.yml"), Path("LICENSE"), Path("license-policy.json"), CORE_JSON_NOTICE, caddyfile]
-    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "release_notes.py", "security.py", "retry_release.py")]
+    files += [Path(f"scripts/{name}") for name in ("build.py", "config.py", "resolve.sh", "registry.py", "license_bundle.py", "security.py", "retry_release.py")]
     files += sorted(path for path in (WORK / "info").iterdir() if path.name != "go.sum")
     files += sorted((WORK / "source").glob("*.go"))
     state = {str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in files}
     state["parameters"] = parameters
+    return state
+
+
+def fingerprint(state):
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+def legacy_fingerprint(state, compatibility=Path("scripts/fingerprint_compat.json")):
+    """Compare an old image without rebuilding solely to migrate its fingerprint.
+
+    Only the exact maintenance edits recorded in the compatibility file may
+    be replaced. A later change to any actual build file is never masked.
+    All current resolved inputs, APK inventory and other file hashes remain
+    part of the old-format comparison.
+    """
+    migration = json.loads(compatibility.read_text())
+    legacy = dict(state)
+    for name, hashes in migration["replaced"].items():
+        if state.get(name) != hashes["after"]:
+            return None
+        legacy[name] = hashes["before"]
+    for name, old_hash in migration["removed"].items():
+        if name in state:
+            return None
+        legacy[name] = old_hash
+    return fingerprint(legacy)
+
+
+def published_unchanged(registry, annotations, signature, legacy_signature=None):
+    source = annotations.get(SOURCE_ARTIFACT, "").removeprefix(f"{registry.image}:")
+    previous = annotations.get(FINGERPRINT)
+    return (bool(previous) and previous in (signature, legacy_signature)
+            and source.startswith("source-") and registry.manifest(source, missing_ok=True) is not None)
 
 
 def platform_inventory(directory, platform, count):
@@ -216,7 +248,7 @@ def main(mode, major):
     selected_platforms = platforms()
     if major not in settings["caddy_major_versions"]:
         raise ValueError(f"Major {major} is not enabled")
-    if mode == "prepare":
+    if mode in {"prepare", "probe"}:
         WORK.mkdir()
         base = settings["caddy_image"]
         builder = pinned(base, f"{major}-builder-alpine")
@@ -239,30 +271,36 @@ def main(mode, major):
                 ",".join(selected_platforms))
         caddyfile = override("tests/Caddyfile", major, "")
         upgrades, packages = resolve_runtime_packages(runtime, selected_platforms)
-        signature = fingerprint(builder, runtime, major, selected_platforms,
-                                settings["dependency_update"], license_mode, caddyfile, packages)
+        inputs = fingerprint_state(builder, runtime, major, selected_platforms,
+                                   settings["dependency_update"], license_mode, caddyfile, packages)
+        signature = fingerprint(inputs)
         state = {"builder": builder, "runtime": runtime, "version": version, "fingerprint": signature,
                  "apk_upgrade_platforms": upgrades, "runtime_packages": packages}
         (WORK / "state.json").write_text(json.dumps(state))
-        registry = Registry(write=True)
+        registry = Registry(write=mode == "prepare")
         previous = registry.manifest(str(major), missing_ok=True)
         annotations = previous[1].get("annotations", {}) if previous else {}
-        source = annotations.get(SOURCE_ARTIFACT, "").removeprefix(f"{registry.image}:")
-        unchanged = (annotations.get(FINGERPRINT) == signature and source.startswith("source-")
-                     and registry.manifest(source, missing_ok=True) is not None)
+        legacy = legacy_fingerprint(inputs) if annotations.get(FINGERPRINT) != signature else None
+        unchanged = published_unchanged(registry, annotations, signature, legacy)
+        if mode == "probe":
+            summary(f"Published fingerprint: {annotations.get(FINGERPRINT, 'missing')}. "
+                    f"Compatible legacy fingerprint: {legacy or 'not applicable'}.")
         build = not unchanged or os.environ.get("FORCE") == "true"
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
             print(f"build={str(build).lower()}", file=out)
+        action = "Would build and test" if mode == "probe" else "Building and testing"
         summary(f"### Caddy {version}\n\nLicense mode: `{license_mode}`. Fingerprint `{signature}`. "
-                + (f"Building and testing {', '.join(selected_platforms)}." if build
+                + (f"{action} {', '.join(selected_platforms)}." if build
                    else "Matches the published build."))
-        if not build:
+        if mode == "prepare" and not build:
             tags = release_tags(version, major, settings["caddy_default_major"])
             if promote(registry, version, previous[0], tags):
                 summary(f"Reconciled release aliases for {version}.")
             prune_releases(command, major, annotations.get(IMAGE_VERSION))
         return
 
+    if mode != "publish":
+        raise ValueError(f"Unknown build mode: {mode}")
     state = json.loads((WORK / "state.json").read_text())
     version = state["version"]
     semver = version.removeprefix("v")

@@ -409,7 +409,8 @@ def create_bundle(work, builder, runtime, platforms, *, strict=True):
     selected = [name for name in run("git", "ls-files").splitlines()
                 if name in {CORE_JSON_NOTICE.as_posix(), ".dockerignore", "Dockerfile", "LICENSE", "build.toml", "platforms.txt", "license-policy.json",
                             ".github/workflows/build.yml", "scripts/build.py", "scripts/config.py",
-                            "scripts/license_bundle.py", "scripts/release_notes.py", "scripts/security.py", "scripts/retry_release.py", "scripts/registry.py", "scripts/resolve.sh"}
+                            "scripts/license_bundle.py", "scripts/release_notes.py", "scripts/security.py", "scripts/retry_release.py", "scripts/registry.py", "scripts/resolve.sh",
+                            "scripts/fingerprint_compat.json"}
                 or re.fullmatch(r"modules(?:-[0-9]+)?\.txt|tests/Caddyfile(?:-[0-9]+)?", name)]
     subprocess.run(["git", "archive", "--format=tar.gz", "-o",
                     str((sources / "caddy-build" / "repository.tar.gz").resolve()), "HEAD",

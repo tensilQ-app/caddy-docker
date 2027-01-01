@@ -1,0 +1,19 @@
+{
+  "removed": {
+    "scripts/release_notes.py": "80ce89e994fa53402011f4d88e7980339e35626a9631ebf1974d73fb4593dfc3"
+  },
+  "replaced": {
+    ".github/workflows/build.yml": {
+      "after": "c0191ef293c1d275b82c95d8e067fe18ce9a5e9829d75ff923b7b46cf7c9cd3b",
+      "before": "19255af6139c66e1b97ac5178ee265688369ce2ecc62a172d6f4ca71e1a30bb0"
+    },
+    "scripts/build.py": {
+      "after": "0daf811971d0458a97435b6bcedb7227bc295012e73b48be4c813068d2393289",
+      "before": "9c5ac672aae1d6c395080835d8d286d7a6fb6ad612152825991c3191cc0c331b"
+    },
+    "scripts/license_bundle.py": {
+      "after": "31c68896f2aa6deafeecb117ab90d6c52b8986e858a410e60bcf4a19907cd5bc",
+      "before": "378f9c6270762e4e630c9311276f769050b8a71af1acca80460e4e44a16f3d2e"
+    }
+  }
+}

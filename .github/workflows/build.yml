@@ -15,7 +15,6 @@ on:
       - 'scripts/config.py'
       - 'scripts/resolve.sh'
       - 'scripts/registry.py'
-      - 'scripts/release_notes.py'
       - 'scripts/security.py'
       - 'scripts/retry_release.py'
       - 'scripts/license_bundle.py'
@@ -23,6 +22,8 @@ on:
       - 'license-policy.json'
       - 'upstream-notices/go-openapi-core-json-v0.0.5-NOTICE'
       - 'tests/**'
+      - '!tests/test_release_notes.py'
+      - '!tests/test_fingerprint.py'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
