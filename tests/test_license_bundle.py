@@ -1,3 +1,4 @@
+import io
 import json
 import tempfile
 import unittest
@@ -70,6 +71,42 @@ class LicenseBundleTest(unittest.TestCase):
             set_module("example.org/other", "v1.0.0", "Reviewed terms")
             with self.assertRaisesRegex(ValueError, "example.org/other@v1.0.0"):
                 enforce_license_policy(audit, policy)
+
+    def test_core_json_notice_is_version_bound_and_policy_remains_strict(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            audit = work / "audit"
+            module = "github.com/go-openapi/core/json"
+            notices, sources = audit / "notices", audit / "sources"
+            inventory = notices / "inventory"
+            inventory.mkdir(parents=True)
+            (inventory / "alpines.json").write_text("{}")
+            (notices / "go-toolchains").mkdir()
+            policy = audit / "policy.json"
+
+            def collect(version, content):
+                key = f"{module}@{version}"
+                with zipfile.ZipFile(work / "module.zip", "w") as archive:
+                    archive.writestr(f"{key}/LICENSE", "Reviewed Apache terms")
+                    archive.writestr(f"{key}/testdata/LICENSE", "Reviewed MIT terms")
+                (inventory / "build.json").write_text(json.dumps({"go_modules": {key: "h1:verified"}}))
+                with patch("license_bundle.request", return_value=io.BytesIO(content)) as request:
+                    collect_go([{"Path": module, "Version": version, "Sum": "h1:verified",
+                                 "Zip": "/work/module.zip"}], {key: "h1:verified"}, audit, sources, notices / "go-modules")
+                    request.assert_called_once_with(
+                        f"https://raw.githubusercontent.com/go-openapi/core/refs/tags/json/{version}/NOTICE")
+                self.assertEqual((notices / "go-modules" / key / "NOTICE.upstream").read_bytes(), content)
+
+            collect("v0.0.5", b"Reviewed notice")
+            (component, _, fingerprint), = license_evidence(audit)
+            policy.write_text(json.dumps({component: [fingerprint]}))
+            collect("v0.0.6", b"Reviewed notice")
+            enforce_license_policy(audit, policy)
+            collect("v0.0.7", b"Changed notice")
+            with self.assertRaisesRegex(ValueError, "Unreviewed license material"):
+                enforce_license_policy(audit, policy)
+            with self.assertRaisesRegex(ValueError, "Missing or oversized"):
+                collect("v0.0.8", b"")
 
     def test_report_preserves_verified_go_sources_without_a_root_license(self):
         with tempfile.TemporaryDirectory() as directory:

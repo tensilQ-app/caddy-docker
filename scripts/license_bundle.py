@@ -21,6 +21,7 @@ SOURCE_ARTIFACT = "io.github.caddy-custom.source-artifact"
 SOURCE_TYPE = "application/vnd.caddy-custom.sources.v1"
 SOURCE_FILES = ("notices.tar.gz", "sources.tar")
 IPSTORE = "github.com/hslatman/ipstore@v0.5.0"
+CORE_JSON_MODULE = "github.com/go-openapi/core/json"
 CORE_JSON_NOTICE = Path("upstream-notices/go-openapi-core-json-v0.0.5-NOTICE")
 NOTICE = re.compile(r"^(?:licen[sc]e|copying|copyright|notice|patents|unlicense|eula|terms|redistribution)(?:[._-].*)?$", re.I)
 SHA512 = re.compile(r"([0-9a-f]{128})\s+(\S+)")
@@ -257,6 +258,23 @@ def builder_go(builder, work, *args):
                builder, *args)
 
 
+def core_json_notice(version):
+    """Go module ZIPs inherit LICENSE, but omit the repository's root NOTICE.
+
+    Fetch the exact version's upstream NOTICE. A missing or changed notice
+    must never be silently replaced with a previously approved one. The
+    strict license policy checks its bytes together with all ZIP notices.
+    """
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version):
+        raise ValueError(f"Unsupported go-openapi/core/json version: {version}")
+    url = f"https://raw.githubusercontent.com/go-openapi/core/refs/tags/json/{version}/NOTICE"
+    with request(url) as response:
+        content = response.read(1024 * 1024 + 1)
+    if not content.strip() or len(content) > 1024 * 1024:
+        raise ValueError(f"Missing or oversized upstream NOTICE for {CORE_JSON_MODULE}@{version}")
+    return content
+
+
 def collect_go(downloads, wanted, audit, sources, notices, *, strict=True):
     remaining = dict(wanted)
     for module in downloads:
@@ -287,10 +305,8 @@ def collect_go(downloads, wanted, audit, sources, notices, *, strict=True):
                 else:
                     print(f"::warning::Go module has no root license: {key}")
         get_notices(archive, destination)
-        if key == "github.com/go-openapi/core/json@v0.0.5":
-            # Go inherits the root LICENSE but omits the root NOTICE from this submodule ZIP.
-            # https://github.com/go-openapi/core/blob/40cd85afd478c7f396a9454a7ad424751c267d1d/NOTICE
-            write(destination / "NOTICE.upstream", CORE_JSON_NOTICE.read_bytes())
+        if module["Path"] == CORE_JSON_MODULE:
+            write(destination / "NOTICE.upstream", core_json_notice(module["Version"]))
     if remaining:
         raise ValueError(f"Go source downloads incomplete: {', '.join(sorted(remaining))}")
 

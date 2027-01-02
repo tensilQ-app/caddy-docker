@@ -7,6 +7,9 @@ on:
       - scripts/fingerprint_compat.json
       - tests/test_release_notes.py
       - tests/test_fingerprint.py
+      - scripts/retry_release.py
+      - tests/test_retry_release.py
+      - .github/workflows/build-alert.yml
       - .github/workflows/metadata-tests.yml
   pull_request:
     paths:
@@ -14,6 +17,9 @@ on:
       - scripts/fingerprint_compat.json
       - tests/test_release_notes.py
       - tests/test_fingerprint.py
+      - scripts/retry_release.py
+      - tests/test_retry_release.py
+      - .github/workflows/build-alert.yml
       - .github/workflows/metadata-tests.yml
 permissions:
   contents: read

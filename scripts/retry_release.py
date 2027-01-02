@@ -26,10 +26,18 @@ TEMPORARY = re.compile(
 
 
 def api(endpoint, *args):
-    return subprocess.check_output(["gh", "api", "--method", "GET", endpoint, *args], text=True)
+    # Only job logs need this flag. Bytes are captured in Python, not rendered
+    # on a terminal, and ANSI formatting is removed before classification.
+    options = ["--allow-escape-sequences"] if re.search(r"/jobs/[0-9]+/logs$", endpoint) else []
+    return subprocess.check_output(["gh", "api", *options, "--method", "GET", endpoint, *args], text=True)
+
+
+def plain_log(log):
+    return re.sub(r"\x1b\[[0-?]*[ -/]*[@-~]", "", log)
 
 
 def retryable(log):
+    log = plain_log(log)
     if re.search(r"(?m)ValueError: (?:Unreviewed license material|.*unexpected Caddy|.*did not register|.*smoke endpoint)", log):
         return False
     if re.search(r"(?m)^(?:\S+ )?(?:##\[warning\])?" + re.escape(ALPINE_PENDING) + r"\s*$", log):
@@ -48,9 +56,9 @@ def decide(runs, jobs_for, log_for, now):
         jobs = jobs_for(run)
         builds = [job for job in jobs if job["name"].startswith("Caddy ") and job["conclusion"] != "skipped"]
         if retry and not builds:
-            if run["conclusion"] == "success":
-                continue
-            return False, "The previous retry check itself failed."
+            # A failed coordinator has not consumed a build attempt. Its own
+            # failure is alerted separately; inspect the previous real build.
+            continue
         if latest is None:
             latest = run
             last_failures = [job for job in builds if job["conclusion"] == "failure"]

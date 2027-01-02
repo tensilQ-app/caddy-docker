@@ -39,7 +39,7 @@ class FingerprintTests(unittest.TestCase):
             self.write(name, "migration only\n")
         new = self.state()
         migration = {"replaced": {name: {"before": self.old[name], "after": new[name]} for name in replaced},
-                     "removed": {"scripts/release_notes.py": self.old["scripts/release_notes.py"]}}
+                     "removed": {name: self.old[name] for name in ("scripts/release_notes.py", "scripts/retry_release.py")}}
         self.write("scripts/fingerprint_compat.json", json.dumps(migration))
 
     def write(self, name, content):
@@ -52,7 +52,7 @@ class FingerprintTests(unittest.TestCase):
 
     def test_notes_and_tests_never_change_the_fingerprint(self):
         before = fingerprint(self.state())
-        for name in ("scripts/release_notes.py", "tests/test_release_notes.py", "tests/test_fingerprint.py"):
+        for name in ("scripts/release_notes.py", "tests/test_release_notes.py", "tests/test_fingerprint.py", "scripts/retry_release.py", "tests/test_retry_release.py"):
             self.write(name, "new metadata\n")
         self.assertEqual(before, fingerprint(self.state()))
         self.assertEqual(legacy_fingerprint(self.state()), self.old_fingerprint)

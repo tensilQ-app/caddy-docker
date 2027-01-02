@@ -16,7 +16,6 @@ on:
       - 'scripts/resolve.sh'
       - 'scripts/registry.py'
       - 'scripts/security.py'
-      - 'scripts/retry_release.py'
       - 'scripts/license_bundle.py'
       - 'LICENSE'
       - 'license-policy.json'
@@ -24,6 +23,7 @@ on:
       - 'tests/**'
       - '!tests/test_release_notes.py'
       - '!tests/test_fingerprint.py'
+      - '!tests/test_retry_release.py'
       - '.github/workflows/build.yml'
   workflow_dispatch:
     inputs:
